@@ -1,0 +1,94 @@
+# HTTP API
+
+The API is included in the `komi_prices` Python package and runs on the same
+virtual machine as PostgreSQL. The desktop application does not receive
+PostgreSQL credentials or call the database directly.
+
+## Base URL and transport
+
+For a client running on the API machine, the base URL is:
+
+```text
+http://127.0.0.1:8000/api/v1
+```
+
+For clients on other computers, put an HTTPS reverse proxy in front of the
+loopback-only API and set `API_BASE_URL` to the HTTPS URL. Do not expose the
+Python API over public plain HTTP or open PostgreSQL to the internet.
+
+## Authentication
+
+`POST /auth/login`
+
+```json
+{"login": "admin", "password": "example"}
+```
+
+`POST /auth/register`
+
+```json
+{
+  "login": "reader1",
+  "password": "at-least-12-characters",
+  "full_name": "Reader One"
+}
+```
+
+Registration always assigns the `viewer` role. Roles are never accepted from
+the client. Successful login and registration return an eight-hour bearer
+token:
+
+```json
+{
+  "access_token": "<token>",
+  "token_type": "bearer",
+  "expires_in": 28800,
+  "user": {
+    "user_id": 1,
+    "login": "admin",
+    "full_name": "Administrator",
+    "roles": ["administrator"]
+  }
+}
+```
+
+Send it on authenticated requests as `Authorization: Bearer <token>`.
+`GET /auth/me` returns the current active account; `POST /auth/logout` records
+the logout and clears the desktop client's token.
+
+## Data operations
+
+Most application operations use `POST /rpc/{operation}` with a JSON object:
+
+```json
+{"args": {}}
+```
+
+Read operations include `dashboard`, `products`, `product_catalog`,
+`districts`, `stores`, `store_catalog`, `district_catalog`, `periods`, `sources`,
+`list_prices`, `price`, `comparisons`, `reports`, and `search_two_gis`.
+
+Administrator-only operations include `save_product`, `set_product_active`,
+`save_store`, `set_store_active`, `update_store_coordinates`, `save_district`,
+`ensure_two_gis_source`, `delete_price`, `recent_audit`, `users`, and
+`set_user_active`. `save_price` and CSV import are available to administrators
+and operators. `save_report` is available to any signed-in user and saves only
+to that user's account.
+
+CSV import uses `POST /imports` with the raw CSV body and headers
+`X-Source-ID` and `X-Upload-Filename-B64` (the UTF-8 file name encoded as
+URL-safe Base64); files are limited to 10 MB.
+`GET /exports/prices.csv` downloads a CSV for a signed-in user. The API returns
+HTTP 401 for an absent or expired token, 403 for insufficient role permissions,
+409 for a database conflict, and 422 for invalid request data.
+
+The interactive OpenAPI page is available at `/api/v1/docs`.
+
+## Server-only settings
+
+- `DATABASE_URL`: PostgreSQL connection string. Used only by the API server and
+  maintenance CLI.
+- `API_TOKEN_SECRET`: randomly generated secret, at least 32 characters.
+- `TWOGIS_API_KEY`: optional 2GIS Catalog API key. Never sent to desktop clients.
+- `API_HOST` and `API_PORT`: listener address and port. `API_HOST` is restricted
+  to loopback; use a separate HTTPS reverse proxy for remote clients.

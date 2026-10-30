@@ -1,0 +1,208 @@
+from __future__ import annotations
+
+import argparse
+from getpass import getpass
+
+from argon2 import PasswordHasher
+from psycopg.types.json import Jsonb
+
+from .config import database_url
+from .database import Database
+
+
+def _new_password() -> str:
+    first = getpass("Новый пароль (не менее 12 символов): ")
+    second = getpass("Повторите пароль: ")
+    if len(first) < 12:
+        raise SystemExit("Пароль должен содержать не менее 12 символов.")
+    if first != second:
+        raise SystemExit("Пароли не совпали.")
+    return first
+
+
+def db_check() -> None:
+    database = Database(database_url())
+    database.check_connection()
+    missing = database.missing_tables()
+    if missing:
+        print("Подключение есть, но схема проекта не найдена.")
+        print("Отсутствуют таблицы: " + ", ".join(sorted(missing)))
+        raise SystemExit(1)
+    print("Подключение к PostgreSQL и обязательные таблицы проверены.")
+
+
+def create_admin() -> None:
+    database = Database(database_url())
+    database.verify_schema()
+    login = input("Логин администратора [admin]: ").strip() or "admin"
+    full_name = input("Имя для отображения [Администратор]: ").strip()
+    full_name = full_name or "Администратор"
+    password = _new_password()
+
+    with database.transaction() as connection:
+        existing = connection.execute(
+            "SELECT user_id FROM user_account WHERE login = %s", (login,)
+        ).fetchone()
+        if existing:
+            raise SystemExit(
+                "Такой логин уже существует. Для смены пароля используйте "
+                "`python -m komi_prices.cli reset-password <логин>`."
+            )
+
+        for role_name, description in (
+            ("administrator", "Полный доступ к системе"),
+            ("operator", "Импорт и редактирование цен"),
+            ("analyst", "Сравнение цен и отчёты"),
+            ("viewer", "Просмотр данных"),
+        ):
+            connection.execute(
+                """
+                INSERT INTO role (name, description)
+                VALUES (%s, %s)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                (role_name, description),
+            )
+
+        user_row = connection.execute(
+            """
+            INSERT INTO user_account (login, password_hash, full_name)
+            VALUES (%s, %s, %s)
+            RETURNING user_id
+            """,
+            (login, PasswordHasher().hash(password), full_name),
+        ).fetchone()
+        connection.execute(
+            """
+            INSERT INTO user_role (user_id, role_id)
+            SELECT %s, role_id FROM role WHERE name = 'administrator'
+            ON CONFLICT DO NOTHING
+            """,
+            (user_row["user_id"],),
+        )
+        connection.execute(
+            """
+            INSERT INTO audit_log
+                (user_id, entity_name, entity_id, action_type, new_data)
+            VALUES (%s, 'user_account', %s, 'insert', %s)
+            """,
+            (
+                user_row["user_id"],
+                user_row["user_id"],
+                Jsonb({"login": login, "role": "administrator"}),
+            ),
+        )
+
+    print(f"Создана учётная запись администратора «{login}».")
+
+
+def create_user(role_name: str) -> None:
+    database = Database(database_url())
+    database.verify_schema()
+    login = input("Логин: ").strip()
+    full_name = input("Имя для отображения: ").strip()
+    if len(login) < 3 or not full_name:
+        raise SystemExit("Укажите логин длиной не менее 3 символов и имя.")
+    password = _new_password()
+
+    with database.transaction() as connection:
+        role = connection.execute(
+            "SELECT role_id FROM role WHERE name = %s", (role_name,)
+        ).fetchone()
+        if role is None:
+            raise SystemExit(
+                "Роли ещё не созданы. Сначала выполните create-admin."
+            )
+        existing = connection.execute(
+            "SELECT 1 FROM user_account WHERE login = %s", (login,)
+        ).fetchone()
+        if existing:
+            raise SystemExit(f"Логин «{login}» уже занят.")
+
+        user_row = connection.execute(
+            """
+            INSERT INTO user_account (login, password_hash, full_name)
+            VALUES (%s, %s, %s)
+            RETURNING user_id
+            """,
+            (login, PasswordHasher().hash(password), full_name),
+        ).fetchone()
+        connection.execute(
+            "INSERT INTO user_role (user_id, role_id) VALUES (%s, %s)",
+            (user_row["user_id"], role["role_id"]),
+        )
+        connection.execute(
+            """
+            INSERT INTO audit_log
+                (user_id, entity_name, entity_id, action_type, new_data)
+            VALUES (%s, 'user_account', %s, 'insert', %s)
+            """,
+            (
+                user_row["user_id"],
+                user_row["user_id"],
+                Jsonb({"login": login, "role": role_name}),
+            ),
+        )
+    print(f"Создан пользователь «{login}» с ролью «{role_name}».")
+
+
+def reset_password(login: str) -> None:
+    database = Database(database_url())
+    database.verify_schema()
+    password = _new_password()
+    with database.transaction() as connection:
+        row = connection.execute(
+            """
+            UPDATE user_account
+            SET password_hash = %s
+            WHERE login = %s
+            RETURNING user_id
+            """,
+            (PasswordHasher().hash(password), login),
+        ).fetchone()
+        if row is None:
+            raise SystemExit(f"Пользователь «{login}» не найден.")
+        connection.execute(
+            """
+            INSERT INTO audit_log
+                (user_id, entity_name, entity_id, action_type, new_data)
+            VALUES (%s, 'user_account', %s, 'update', %s)
+            """,
+            (row["user_id"], row["user_id"], Jsonb({"password_reset": True})),
+        )
+    print(f"Пароль пользователя «{login}» обновлён.")
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(
+        prog="python -m komi_prices.cli",
+        description="Утилиты настройки приложения «Мониторинг цен Коми».",
+    )
+    commands = parser.add_subparsers(dest="command", required=True)
+    commands.add_parser("db-check", help="проверить подключение и таблицы")
+    commands.add_parser("create-admin", help="создать администратора")
+    create = commands.add_parser(
+        "create-user", help="создать оператора, аналитика или пользователя для просмотра"
+    )
+    create.add_argument(
+        "--role",
+        choices=("operator", "analyst", "viewer"),
+        default="viewer",
+        help="роль новой учётной записи (по умолчанию viewer)",
+    )
+    reset = commands.add_parser("reset-password", help="сменить пароль")
+    reset.add_argument("login", help="логин существующего пользователя")
+    args = parser.parse_args()
+
+    if args.command == "db-check":
+        db_check()
+    elif args.command == "create-admin":
+        create_admin()
+    elif args.command == "create-user":
+        create_user(args.role)
+    elif args.command == "reset-password":
+        reset_password(args.login)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,1027 @@
+from __future__ import annotations
+
+import json
+from datetime import date
+from pathlib import Path
+from typing import Any
+
+import psycopg
+from psycopg.types.json import Jsonb
+
+from .csv_import import CsvParseResult, parse_price_csv
+from .database import Database
+
+
+def _write_audit(
+    connection: psycopg.Connection,
+    user_id: int,
+    entity_name: str,
+    entity_id: int | None,
+    action: str,
+    old_data: dict[str, Any] | None = None,
+    new_data: dict[str, Any] | None = None,
+) -> None:
+    connection.execute(
+        """
+        INSERT INTO audit_log
+            (user_id, entity_name, entity_id, action_type, old_data, new_data)
+        VALUES (%s, %s, %s, %s, %s, %s)
+        """,
+        (
+            user_id,
+            entity_name,
+            entity_id,
+            action,
+            Jsonb(old_data, dumps=lambda value: json.dumps(value, default=str))
+            if old_data is not None
+            else None,
+            Jsonb(new_data, dumps=lambda value: json.dumps(value, default=str))
+            if new_data is not None
+            else None,
+        ),
+    )
+
+
+class Repository:
+    def __init__(self, database: Database):
+        self.database = database
+
+    def dashboard(self) -> dict[str, int]:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT
+                    (SELECT count(*) FROM product WHERE is_active) AS products,
+                    (SELECT count(*) FROM store WHERE is_active) AS stores,
+                    (SELECT count(*) FROM price_observation) AS observations,
+                    (SELECT count(*) FROM import_batch) AS imports,
+                    (SELECT count(*) FROM district) AS districts
+                """
+            ).fetchone()
+        return dict(row)
+
+    def products(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT product_id, name, category, unit, is_active
+                FROM product
+                WHERE is_active
+                ORDER BY name
+                """
+            ).fetchall()
+
+    def product_catalog(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT product_id, name, category, unit, rosstat_code, is_active
+                FROM product
+                ORDER BY is_active DESC, name
+                """
+            ).fetchall()
+
+    def save_product(
+        self, user_id: int, values: dict[str, Any], product_id: int | None = None
+    ) -> int:
+        with self.database.transaction() as connection:
+            if product_id is None:
+                row = connection.execute(
+                    """
+                    INSERT INTO product (name, category, unit, rosstat_code)
+                    VALUES (%s, %s, %s, %s)
+                    RETURNING product_id
+                    """,
+                    (
+                        values["name"],
+                        values["category"],
+                        values["unit"],
+                        values["rosstat_code"] or None,
+                    ),
+                ).fetchone()
+                new_id = row["product_id"]
+                _write_audit(
+                    connection, user_id, "product", new_id, "insert", new_data=values
+                )
+                return new_id
+
+            old = connection.execute(
+                """
+                SELECT name, category, unit, rosstat_code, is_active
+                FROM product WHERE product_id = %s FOR UPDATE
+                """,
+                (product_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Товар не найден.")
+            connection.execute(
+                """
+                UPDATE product
+                SET name = %s, category = %s, unit = %s, rosstat_code = %s
+                WHERE product_id = %s
+                """,
+                (
+                    values["name"],
+                    values["category"],
+                    values["unit"],
+                    values["rosstat_code"] or None,
+                    product_id,
+                ),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "product",
+                product_id,
+                "update",
+                dict(old),
+                values,
+            )
+            return product_id
+
+    def set_product_active(self, user_id: int, product_id: int, active: bool) -> None:
+        with self.database.transaction() as connection:
+            old = connection.execute(
+                "SELECT name, is_active FROM product WHERE product_id = %s FOR UPDATE",
+                (product_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Товар не найден.")
+            connection.execute(
+                "UPDATE product SET is_active = %s WHERE product_id = %s",
+                (active, product_id),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "product",
+                product_id,
+                "update",
+                dict(old),
+                {"is_active": active},
+            )
+
+    def districts(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                "SELECT district_id, name FROM district ORDER BY name"
+            ).fetchall()
+
+    def stores(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT store_id, name, address, district_id
+                FROM store
+                WHERE is_active
+                ORDER BY name
+                """
+            ).fetchall()
+
+    def store_catalog(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT store.store_id, store.name, store.address,
+                       store.district_id, district.name AS district_name,
+                       store.source_id, source.name AS source_name,
+                       store.latitude, store.longitude, store.external_id,
+                       store.is_active
+                FROM store
+                JOIN district ON district.district_id = store.district_id
+                JOIN data_source AS source ON source.source_id = store.source_id
+                ORDER BY store.is_active DESC, store.name
+                """
+            ).fetchall()
+
+    def save_store(
+        self, user_id: int, values: dict[str, Any], store_id: int | None = None
+    ) -> int:
+        with self.database.transaction() as connection:
+            if store_id is None:
+                row = connection.execute(
+                    """
+                    INSERT INTO store
+                        (district_id, source_id, name, address, latitude,
+                         longitude, external_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    RETURNING store_id
+                    """,
+                    (
+                        values["district_id"],
+                        values["source_id"],
+                        values["name"],
+                        values["address"],
+                        values["latitude"],
+                        values["longitude"],
+                        values["external_id"] or None,
+                    ),
+                ).fetchone()
+                new_id = row["store_id"]
+                _write_audit(
+                    connection, user_id, "store", new_id, "insert", new_data=values
+                )
+                return new_id
+
+            old = connection.execute(
+                """
+                SELECT district_id, source_id, name, address, latitude,
+                       longitude, external_id, is_active
+                FROM store WHERE store_id = %s FOR UPDATE
+                """,
+                (store_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Магазин не найден.")
+            connection.execute(
+                """
+                UPDATE store
+                SET district_id = %s, source_id = %s, name = %s, address = %s,
+                    latitude = %s, longitude = %s, external_id = %s
+                WHERE store_id = %s
+                """,
+                (
+                    values["district_id"],
+                    values["source_id"],
+                    values["name"],
+                    values["address"],
+                    values["latitude"],
+                    values["longitude"],
+                    values["external_id"] or None,
+                    store_id,
+                ),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "store",
+                store_id,
+                "update",
+                dict(old),
+                values,
+            )
+            return store_id
+
+    def set_store_active(self, user_id: int, store_id: int, active: bool) -> None:
+        with self.database.transaction() as connection:
+            old = connection.execute(
+                "SELECT name, is_active FROM store WHERE store_id = %s FOR UPDATE",
+                (store_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Магазин не найден.")
+            connection.execute(
+                "UPDATE store SET is_active = %s WHERE store_id = %s",
+                (active, store_id),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "store",
+                store_id,
+                "update",
+                dict(old),
+                {"is_active": active},
+            )
+
+    def update_store_coordinates(
+        self,
+        user_id: int,
+        store_id: int,
+        latitude: float,
+        longitude: float,
+    ) -> None:
+        with self.database.transaction() as connection:
+            old = connection.execute(
+                """
+                SELECT name, address, latitude, longitude
+                FROM store WHERE store_id = %s FOR UPDATE
+                """,
+                (store_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Магазин не найден.")
+            connection.execute(
+                """
+                UPDATE store SET latitude = %s, longitude = %s
+                WHERE store_id = %s
+                """,
+                (latitude, longitude, store_id),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "store",
+                store_id,
+                "update",
+                old_data=dict(old),
+                new_data={
+                    "name": old["name"],
+                    "address": old["address"],
+                    "latitude": latitude,
+                    "longitude": longitude,
+                },
+            )
+
+    def district_catalog(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT district_id, name, district_type, code
+                FROM district ORDER BY name
+                """
+            ).fetchall()
+
+    def save_district(
+        self, user_id: int, values: dict[str, Any], district_id: int | None = None
+    ) -> int:
+        with self.database.transaction() as connection:
+            if district_id is None:
+                row = connection.execute(
+                    """
+                    INSERT INTO district (name, district_type, code)
+                    VALUES (%s, %s, %s)
+                    RETURNING district_id
+                    """,
+                    (values["name"], values["district_type"], values["code"] or None),
+                ).fetchone()
+                new_id = row["district_id"]
+                _write_audit(
+                    connection, user_id, "district", new_id, "insert", new_data=values
+                )
+                return new_id
+
+            old = connection.execute(
+                """
+                SELECT name, district_type, code FROM district
+                WHERE district_id = %s FOR UPDATE
+                """,
+                (district_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Район не найден.")
+            connection.execute(
+                """
+                UPDATE district SET name = %s, district_type = %s, code = %s
+                WHERE district_id = %s
+                """,
+                (
+                    values["name"],
+                    values["district_type"],
+                    values["code"] or None,
+                    district_id,
+                ),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "district",
+                district_id,
+                "update",
+                dict(old),
+                values,
+            )
+            return district_id
+
+    def periods(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT period_id, period_type, date_from, date_to, label
+                FROM period
+                ORDER BY date_from DESC, period_id DESC
+                """
+            ).fetchall()
+
+    def sources(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT source_id, name, source_type
+                FROM data_source
+                WHERE is_active
+                ORDER BY name
+                """
+            ).fetchall()
+
+    def ensure_two_gis_source(self) -> int:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO data_source (name, source_type, base_url, is_active)
+                VALUES (
+                    '2GIS Catalog API',
+                    'gis',
+                    'https://catalog.api.2gis.com/3.0/items',
+                    TRUE
+                )
+                ON CONFLICT (name) DO UPDATE
+                SET base_url = EXCLUDED.base_url, is_active = TRUE
+                RETURNING source_id
+                """
+            ).fetchone()
+            return int(row["source_id"])
+
+    def get_api_cache(
+        self, source_id: int, request_key: str
+    ) -> dict[str, Any] | None:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT response_body, received_at
+                FROM api_cache
+                WHERE source_id = %s
+                  AND request_key = %s
+                  AND status = 'success'
+                  AND expires_at > CURRENT_TIMESTAMP
+                ORDER BY received_at DESC
+                LIMIT 1
+                """,
+                (source_id, request_key),
+            ).fetchone()
+
+    def store_api_cache(
+        self,
+        source_id: int,
+        request_key: str,
+        response_body: dict[str, Any],
+        ttl_seconds: int,
+    ) -> None:
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                DELETE FROM api_cache
+                WHERE source_id = %s AND request_key = %s
+                """,
+                (source_id, request_key),
+            )
+            connection.execute(
+                """
+                INSERT INTO api_cache
+                    (source_id, request_key, response_body, received_at,
+                     expires_at, status)
+                VALUES (
+                    %s, %s, %s, CURRENT_TIMESTAMP,
+                    CURRENT_TIMESTAMP + make_interval(secs => %s), 'success'
+                )
+                """,
+                (source_id, request_key, Jsonb(response_body), ttl_seconds),
+            )
+
+    def list_prices(
+        self,
+        search: str = "",
+        product_id: int | None = None,
+        district_id: int | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 500,
+    ) -> list[dict[str, Any]]:
+        conditions: list[str] = []
+        parameters: list[Any] = []
+        if search.strip():
+            conditions.append(
+                "(product.name ILIKE %s OR store.name ILIKE %s "
+                "OR district.name ILIKE %s)"
+            )
+            term = f"%{search.strip()}%"
+            parameters.extend((term, term, term))
+        if product_id:
+            conditions.append("observation.product_id = %s")
+            parameters.append(product_id)
+        if district_id:
+            conditions.append("store.district_id = %s")
+            parameters.append(district_id)
+        if date_from:
+            conditions.append("period.date_to >= %s")
+            parameters.append(date_from)
+        if date_to:
+            conditions.append("period.date_from <= %s")
+            parameters.append(date_to)
+
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        parameters.append(limit)
+        query = f"""
+            SELECT
+                observation.price_id,
+                observation.product_id,
+                observation.store_id,
+                observation.period_id,
+                observation.source_id,
+                observation.price_value,
+                observation.currency,
+                observation.is_promotional,
+                observation.observed_at,
+                product.name AS product_name,
+                store.name AS store_name,
+                district.name AS district_name,
+                data_source.name AS source_name,
+                period.label AS period_label
+            FROM price_observation AS observation
+            JOIN product ON product.product_id = observation.product_id
+            JOIN store ON store.store_id = observation.store_id
+            JOIN district ON district.district_id = store.district_id
+            JOIN data_source ON data_source.source_id = observation.source_id
+            JOIN period ON period.period_id = observation.period_id
+            {where}
+            ORDER BY observation.observed_at DESC, observation.price_id DESC
+            LIMIT %s
+        """
+        with self.database.transaction() as connection:
+            return connection.execute(query, parameters).fetchall()
+
+    def price(self, price_id: int) -> dict[str, Any] | None:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT price_id, product_id, store_id, period_id, source_id,
+                       price_value, is_promotional, observed_at
+                FROM price_observation
+                WHERE price_id = %s
+                """,
+                (price_id,),
+            ).fetchone()
+
+    def save_price(
+        self,
+        user_id: int,
+        values: dict[str, Any],
+        price_id: int | None = None,
+    ) -> int:
+        with self.database.transaction() as connection:
+            if price_id is None:
+                row = connection.execute(
+                    """
+                    INSERT INTO price_observation
+                        (product_id, store_id, period_id, source_id,
+                         price_value, currency, is_promotional, observed_at)
+                    VALUES (%s, %s, %s, %s, %s, 'RUB', %s, %s)
+                    RETURNING price_id
+                    """,
+                    (
+                        values["product_id"],
+                        values["store_id"],
+                        values["period_id"],
+                        values["source_id"],
+                        values["price_value"],
+                        values["is_promotional"],
+                        values["observed_at"],
+                    ),
+                ).fetchone()
+                new_id = row["price_id"]
+                _write_audit(
+                    connection,
+                    user_id,
+                    "price_observation",
+                    new_id,
+                    "insert",
+                    new_data=values,
+                )
+                return new_id
+
+            old = connection.execute(
+                """
+                SELECT product_id, store_id, period_id, source_id, price_value,
+                       is_promotional, observed_at
+                FROM price_observation WHERE price_id = %s
+                FOR UPDATE
+                """,
+                (price_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Ценовое наблюдение уже удалено.")
+
+            connection.execute(
+                """
+                UPDATE price_observation
+                SET product_id = %s, store_id = %s, period_id = %s,
+                    source_id = %s, price_value = %s,
+                    is_promotional = %s, observed_at = %s
+                WHERE price_id = %s
+                """,
+                (
+                    values["product_id"],
+                    values["store_id"],
+                    values["period_id"],
+                    values["source_id"],
+                    values["price_value"],
+                    values["is_promotional"],
+                    values["observed_at"],
+                    price_id,
+                ),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "price_observation",
+                price_id,
+                "update",
+                old_data=dict(old),
+                new_data=values,
+            )
+            return price_id
+
+    def delete_price(self, user_id: int, price_id: int) -> None:
+        with self.database.transaction() as connection:
+            old = connection.execute(
+                """
+                SELECT product_id, store_id, period_id, source_id, price_value,
+                       is_promotional, observed_at
+                FROM price_observation WHERE price_id = %s
+                FOR UPDATE
+                """,
+                (price_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Ценовое наблюдение уже удалено.")
+            connection.execute(
+                "DELETE FROM price_observation WHERE price_id = %s", (price_id,)
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "price_observation",
+                price_id,
+                "delete",
+                old_data=dict(old),
+            )
+
+    def comparisons(
+        self, period_id: int | None, product_id: int | None, district_id: int | None
+    ) -> list[dict[str, Any]]:
+        filters: list[str] = []
+        parameters: list[Any] = []
+        if period_id:
+            filters.append("observation.period_id = %s")
+            parameters.append(period_id)
+        if product_id:
+            filters.append("observation.product_id = %s")
+            parameters.append(product_id)
+        if district_id:
+            filters.append("store.district_id = %s")
+            parameters.append(district_id)
+        where = f"WHERE {' AND '.join(filters)}" if filters else ""
+        query = f"""
+            SELECT
+                product.product_id,
+                product.name AS product_name,
+                store.store_id,
+                store.name AS store_name,
+                district.name AS district_name,
+                period.label AS period_label,
+                MIN(observation.price_value) AS min_price,
+                MAX(observation.price_value) AS max_price,
+                AVG(observation.price_value) AS avg_price,
+                COUNT(*) AS observation_count
+            FROM price_observation AS observation
+            JOIN product ON product.product_id = observation.product_id
+            JOIN store ON store.store_id = observation.store_id
+            JOIN district ON district.district_id = store.district_id
+            JOIN period ON period.period_id = observation.period_id
+            {where}
+            GROUP BY product.product_id, product.name, store.store_id,
+                     store.name, district.name, period.label
+            ORDER BY avg_price ASC, product.name, store.name
+        """
+        with self.database.transaction() as connection:
+            return connection.execute(query, parameters).fetchall()
+
+    def save_report(
+        self,
+        user_id: int,
+        period_id: int,
+        name: str,
+        product_id: int | None,
+        district_id: int | None,
+    ) -> int:
+        parameters = {
+            "product_id": product_id,
+            "district_id": district_id,
+        }
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO report
+                    (user_id, period_id, name, report_type, parameters)
+                VALUES (%s, %s, %s, 'comparison', %s)
+                RETURNING report_id
+                """,
+                (user_id, period_id, name, Jsonb(parameters)),
+            ).fetchone()
+            _write_audit(
+                connection,
+                user_id,
+                "report",
+                row["report_id"],
+                "insert",
+                new_data={
+                    "name": name,
+                    "period_id": period_id,
+                    **parameters,
+                },
+            )
+        return row["report_id"]
+
+    def reports(self, user_id: int) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT report.report_id, report.name, report.report_type,
+                       report.created_at, period.label AS period_label
+                FROM report
+                JOIN period ON period.period_id = report.period_id
+                WHERE report.user_id = %s
+                ORDER BY report.created_at DESC
+                LIMIT 100
+                """,
+                (user_id,),
+            ).fetchall()
+
+    def recent_audit(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT audit.audit_id, audit.created_at, account.login,
+                       audit.entity_name, audit.entity_id, audit.action_type,
+                       audit.old_data, audit.new_data
+                FROM audit_log AS audit
+                LEFT JOIN user_account AS account
+                    ON account.user_id = audit.user_id
+                ORDER BY audit.created_at DESC, audit.audit_id DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+
+    def users(self) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT account.user_id, account.login, account.full_name,
+                       account.is_active, account.created_at,
+                       COALESCE(
+                           string_agg(role.name, ', ' ORDER BY role.name),
+                           ''
+                       ) AS roles
+                FROM user_account AS account
+                LEFT JOIN user_role AS assignment
+                    ON assignment.user_id = account.user_id
+                LEFT JOIN role
+                    ON role.role_id = assignment.role_id
+                GROUP BY account.user_id
+                ORDER BY account.created_at DESC
+                """
+            ).fetchall()
+
+    def set_user_active(
+        self, actor_id: int, target_id: int, active: bool
+    ) -> None:
+        if actor_id == target_id and not active:
+            raise ValueError("Нельзя заблокировать собственную учётную запись.")
+        with self.database.transaction() as connection:
+            old = connection.execute(
+                """
+                SELECT login, is_active
+                FROM user_account
+                WHERE user_id = %s
+                FOR UPDATE
+                """,
+                (target_id,),
+            ).fetchone()
+            if old is None:
+                raise ValueError("Пользователь не найден.")
+            roles = connection.execute(
+                """
+                SELECT role.name
+                FROM user_role AS assignment
+                JOIN role ON role.role_id = assignment.role_id
+                WHERE assignment.user_id = %s
+                """,
+                (target_id,),
+            ).fetchall()
+            if not active and any(row["name"] == "administrator" for row in roles):
+                admin_count = connection.execute(
+                    """
+                    SELECT count(*)
+                    FROM user_account AS account
+                    JOIN user_role AS assignment
+                        ON assignment.user_id = account.user_id
+                    JOIN role ON role.role_id = assignment.role_id
+                    WHERE account.is_active AND role.name = 'administrator'
+                      AND account.user_id <> %s
+                    """,
+                    (target_id,),
+                ).fetchone()["count"]
+                if admin_count == 0:
+                    raise ValueError(
+                        "Нельзя заблокировать последнего активного администратора."
+                    )
+            connection.execute(
+                "UPDATE user_account SET is_active = %s WHERE user_id = %s",
+                (active, target_id),
+            )
+            _write_audit(
+                connection,
+                actor_id,
+                "user_account",
+                target_id,
+                "update",
+                {"is_active": old["is_active"]},
+                {"is_active": active},
+            )
+
+    def import_prices(
+        self,
+        user_id: int,
+        import_source_id: int,
+        file_path: str | Path,
+    ) -> tuple[int, int, int, tuple[str, ...]]:
+        parsed: CsvParseResult = parse_price_csv(file_path)
+        errors = list(parsed.errors)
+        inserted_count = 0
+        file_name = Path(file_path).name
+
+        with self.database.transaction() as connection:
+            batch = connection.execute(
+                """
+                INSERT INTO import_batch
+                    (user_id, source_id, file_name, file_type, status,
+                     rows_total, rows_loaded, rows_failed, started_at)
+                VALUES (%s, %s, %s, 'csv', 'started', %s, 0, 0, CURRENT_TIMESTAMP)
+                RETURNING import_batch_id
+                """,
+                (user_id, import_source_id, file_name, parsed.total_rows),
+            ).fetchone()
+            batch_id = batch["import_batch_id"]
+
+            product_ids = {
+                row["product_id"]
+                for row in connection.execute(
+                    "SELECT product_id FROM product WHERE is_active"
+                ).fetchall()
+            }
+            store_ids = {
+                row["store_id"]
+                for row in connection.execute(
+                    "SELECT store_id FROM store WHERE is_active"
+                ).fetchall()
+            }
+            period_ids = {
+                row["period_id"]
+                for row in connection.execute("SELECT period_id FROM period").fetchall()
+            }
+            source_ids = {
+                row["source_id"]
+                for row in connection.execute(
+                    "SELECT source_id FROM data_source WHERE is_active"
+                ).fetchall()
+            }
+
+            seen: set[tuple[Any, ...]] = set()
+            for item in parsed.rows:
+                row_key = (
+                    item.product_id,
+                    item.store_id,
+                    item.period_id,
+                    item.source_id,
+                    item.observed_at,
+                )
+                if item.product_id not in product_ids:
+                    errors.append(
+                        f"Строка {item.line_number}: товар {item.product_id} не найден "
+                        "или отключён."
+                    )
+                    continue
+                if item.store_id not in store_ids:
+                    errors.append(
+                        f"Строка {item.line_number}: магазин {item.store_id} не найден "
+                        "или отключён."
+                    )
+                    continue
+                if item.period_id not in period_ids:
+                    errors.append(
+                        f"Строка {item.line_number}: период {item.period_id} не найден."
+                    )
+                    continue
+                if item.source_id not in source_ids:
+                    errors.append(
+                        f"Строка {item.line_number}: источник {item.source_id} не найден "
+                        "или отключён."
+                    )
+                    continue
+                if row_key in seen:
+                    errors.append(
+                        f"Строка {item.line_number}: повтор ценового наблюдения в файле."
+                    )
+                    continue
+                seen.add(row_key)
+
+                try:
+                    with connection.transaction():
+                        inserted = connection.execute(
+                            """
+                            INSERT INTO price_observation
+                                (product_id, store_id, period_id, source_id,
+                                 import_batch_id, price_value, currency,
+                                 is_promotional, observed_at)
+                            VALUES (%s, %s, %s, %s, %s, %s, 'RUB', %s, %s)
+                            RETURNING price_id
+                            """,
+                            (
+                                item.product_id,
+                                item.store_id,
+                                item.period_id,
+                                item.source_id,
+                                batch_id,
+                                item.price_value,
+                                item.is_promotional,
+                                item.observed_at,
+                            ),
+                        ).fetchone()
+                        _write_audit(
+                            connection,
+                            user_id,
+                            "price_observation",
+                            inserted["price_id"],
+                            "insert",
+                            new_data={
+                                "product_id": item.product_id,
+                                "store_id": item.store_id,
+                                "period_id": item.period_id,
+                                "source_id": item.source_id,
+                                "price_value": str(item.price_value),
+                                "is_promotional": item.is_promotional,
+                                "observed_at": item.observed_at.isoformat(),
+                                "import_batch_id": batch_id,
+                            },
+                        )
+                    inserted_count += 1
+                except psycopg.IntegrityError as error:
+                    errors.append(
+                        f"Строка {item.line_number}: запись не прошла проверку БД "
+                        f"({error.__class__.__name__})."
+                    )
+
+            status = (
+                "completed"
+                if not errors
+                else "completed_with_errors"
+                if inserted_count
+                else "failed"
+            )
+            failed_rows = min(len(errors), parsed.total_rows)
+            connection.execute(
+                """
+                UPDATE import_batch
+                SET status = %s, rows_loaded = %s, rows_failed = %s,
+                    finished_at = CURRENT_TIMESTAMP
+                WHERE import_batch_id = %s
+                """,
+                (status, inserted_count, failed_rows, batch_id),
+            )
+            _write_audit(
+                connection,
+                user_id,
+                "import_batch",
+                batch_id,
+                "insert",
+                new_data={
+                    "file_name": file_name,
+                    "status": status,
+                    "rows_total": parsed.total_rows,
+                    "rows_loaded": inserted_count,
+                    "rows_failed": len(errors),
+                },
+            )
+
+        return batch_id, inserted_count, len(errors), tuple(errors)
+
+    def export_prices(self, file_path: str | Path, **filters: Any) -> int:
+        import csv
+
+        rows = self.list_prices(**filters)
+        columns = (
+            "price_id",
+            "product_id",
+            "store_id",
+            "period_id",
+            "source_id",
+            "price_value",
+            "observed_at",
+            "is_promotional",
+        )
+        with Path(file_path).open("w", encoding="utf-8-sig", newline="") as stream:
+            writer = csv.DictWriter(stream, fieldnames=columns, delimiter=";")
+            writer.writeheader()
+            for row in rows:
+                writer.writerow(
+                    {
+                        key: row[key].isoformat()
+                        if hasattr(row[key], "isoformat")
+                        else str(row[key])
+                        if row[key] is not None
+                        else ""
+                        for key in columns
+                    }
+                )
+        return len(rows)

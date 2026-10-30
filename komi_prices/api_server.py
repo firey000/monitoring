@@ -1,0 +1,643 @@
+from __future__ import annotations
+
+import base64
+import logging
+import shutil
+import tempfile
+import threading
+import time
+from contextlib import asynccontextmanager
+from datetime import date, datetime
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any
+
+import psycopg
+import uvicorn
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+from starlette.background import BackgroundTask
+
+from .api_security import issue_access_token, read_access_token
+from .auth import AuthService, User
+from .config import api_host, api_port, api_token_secret, database_url, two_gis_api_key
+from .database import Database
+from .external_api import TwoGisApiError, TwoGisService
+from .repository import Repository
+
+logger = logging.getLogger("komi_prices.api")
+MAX_CSV_BYTES = 10_000_000
+API_PREFIX = "/api/v1"
+
+
+class LoginPayload(BaseModel):
+    login: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=1, max_length=256)
+
+
+class RegistrationPayload(LoginPayload):
+    login: str = Field(min_length=3, max_length=60)
+    password: str = Field(min_length=12, max_length=256)
+    full_name: str = Field(min_length=1, max_length=150)
+
+
+class RpcPayload(BaseModel):
+    args: dict[str, Any] = Field(default_factory=dict)
+
+
+class _AuthAttemptLimiter:
+    def __init__(self, max_attempts: int = 8, interval_seconds: int = 900):
+        self.max_attempts = max_attempts
+        self.interval_seconds = interval_seconds
+        self.events: dict[str, list[float]] = {}
+        self.lock = threading.Lock()
+
+    def allow(self, key: str) -> bool:
+        now = time.monotonic()
+        with self.lock:
+            events = [
+                item
+                for item in self.events.get(key, [])
+                if now - item < self.interval_seconds
+            ]
+            self.events[key] = events
+            return len(events) < self.max_attempts
+
+    def record_failure(self, key: str) -> None:
+        with self.lock:
+            self.events.setdefault(key, []).append(time.monotonic())
+
+    def clear(self, key: str) -> None:
+        with self.lock:
+            self.events.pop(key, None)
+
+
+def _serialize(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _serialize(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_serialize(item) for item in value]
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    return value
+
+
+def _user_payload(user: User) -> dict[str, Any]:
+    return {
+        "user_id": user.user_id,
+        "login": user.login,
+        "full_name": user.full_name,
+        "roles": sorted(user.roles),
+    }
+
+
+def _require_roles(user: User, *allowed: str) -> None:
+    if not user.roles.intersection(allowed):
+        raise HTTPException(
+            status_code=403,
+            detail="У вашей учётной записи недостаточно прав для этой операции.",
+        )
+
+
+def _as_id(args: dict[str, Any], name: str, optional: bool = False) -> int | None:
+    value = args.get(name)
+    if value is None and optional:
+        return None
+    if isinstance(value, bool):
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно быть ID.")
+    try:
+        result = int(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно быть ID.") from None
+    if result < 1:
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно быть положительным.")
+    return result
+
+
+def _as_date(args: dict[str, Any], name: str) -> date | None:
+    value = args.get(name)
+    if value in (None, ""):
+        return None
+    if isinstance(value, date) and not isinstance(value, datetime):
+        return value
+    try:
+        return date.fromisoformat(str(value))
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно быть датой YYYY-MM-DD.") from None
+
+
+def _as_datetime(value: Any, name: str) -> datetime:
+    if isinstance(value, datetime):
+        return value
+    if not isinstance(value, str):
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно содержать дату и время.")
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(status_code=422, detail=f"Поле {name} должно содержать дату и время.") from None
+
+
+def _values(args: dict[str, Any]) -> dict[str, Any]:
+    value = args.get("values")
+    if not isinstance(value, dict):
+        raise HTTPException(status_code=422, detail="Не переданы значения записи.")
+    return dict(value)
+
+
+def _dispatch_rpc(
+    operation: str,
+    args: dict[str, Any],
+    user: User,
+    repository: Repository,
+) -> Any:
+    if operation == "dashboard":
+        return repository.dashboard()
+    if operation == "products":
+        return repository.products()
+    if operation == "product_catalog":
+        return repository.product_catalog()
+    if operation == "save_product":
+        _require_roles(user, "administrator")
+        values = _values(args)
+        for field in ("name", "category", "unit"):
+            if not isinstance(values.get(field), str) or not values[field].strip():
+                raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
+        product_id = _as_id(args, "product_id", optional=True)
+        return repository.save_product(user.user_id, values, product_id)
+    if operation == "set_product_active":
+        _require_roles(user, "administrator")
+        active = args.get("active")
+        if not isinstance(active, bool):
+            raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
+        return repository.set_product_active(
+            user.user_id, _as_id(args, "product_id"), active
+        )
+
+    if operation == "districts":
+        return repository.districts()
+    if operation == "stores":
+        return repository.stores()
+    if operation == "store_catalog":
+        return repository.store_catalog()
+    if operation == "save_store":
+        _require_roles(user, "administrator")
+        values = _values(args)
+        for field in ("name", "address"):
+            if not isinstance(values.get(field), str) or not values[field].strip():
+                raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
+        values["district_id"] = int(values["district_id"])
+        values["source_id"] = int(values["source_id"])
+        store_id = _as_id(args, "store_id", optional=True)
+        return repository.save_store(user.user_id, values, store_id)
+    if operation == "set_store_active":
+        _require_roles(user, "administrator")
+        active = args.get("active")
+        if not isinstance(active, bool):
+            raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
+        return repository.set_store_active(
+            user.user_id, _as_id(args, "store_id"), active
+        )
+    if operation == "update_store_coordinates":
+        _require_roles(user, "administrator")
+        try:
+            latitude = float(args["latitude"])
+            longitude = float(args["longitude"])
+        except (KeyError, TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Укажите корректные координаты.") from None
+        if not (-90 <= latitude <= 90 and -180 <= longitude <= 180):
+            raise HTTPException(status_code=422, detail="Координаты выходят за допустимый диапазон.")
+        return repository.update_store_coordinates(
+            user.user_id, _as_id(args, "store_id"), latitude, longitude
+        )
+    if operation == "district_catalog":
+        return repository.district_catalog()
+    if operation == "save_district":
+        _require_roles(user, "administrator")
+        values = _values(args)
+        for field in ("name", "district_type"):
+            if not isinstance(values.get(field), str) or not values[field].strip():
+                raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
+        district_id = _as_id(args, "district_id", optional=True)
+        return repository.save_district(user.user_id, values, district_id)
+
+    if operation == "periods":
+        return repository.periods()
+    if operation == "sources":
+        return repository.sources()
+    if operation == "ensure_two_gis_source":
+        _require_roles(user, "administrator")
+        return repository.ensure_two_gis_source()
+    if operation == "search_two_gis":
+        query = args.get("query")
+        if not isinstance(query, str):
+            raise HTTPException(status_code=422, detail="Укажите текст поиска.")
+        try:
+            result = TwoGisService(repository, two_gis_api_key()).search_stores(query)
+        except TwoGisApiError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from None
+        return {
+            "stores": list(result.stores),
+            "from_cache": result.from_cache,
+        }
+
+    if operation == "list_prices":
+        limit_value = args.get("limit", 500)
+        try:
+            limit = max(1, min(2000, int(limit_value)))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Некорректный лимит записей.") from None
+        return repository.list_prices(
+            search=str(args.get("search", ""))[:120],
+            product_id=_as_id(args, "product_id", optional=True),
+            district_id=_as_id(args, "district_id", optional=True),
+            date_from=_as_date(args, "date_from"),
+            date_to=_as_date(args, "date_to"),
+            limit=limit,
+        )
+    if operation == "price":
+        return repository.price(_as_id(args, "price_id"))
+    if operation == "save_price":
+        _require_roles(user, "administrator", "operator")
+        values = _values(args)
+        if not isinstance(values.get("is_promotional"), bool):
+            raise HTTPException(
+                status_code=422,
+                detail="Поле is_promotional должно быть true или false.",
+            )
+        try:
+            values["product_id"] = int(values["product_id"])
+            values["store_id"] = int(values["store_id"])
+            values["period_id"] = int(values["period_id"])
+            values["source_id"] = int(values["source_id"])
+            values["price_value"] = Decimal(str(values["price_value"]))
+            values["observed_at"] = _as_datetime(values["observed_at"], "observed_at")
+        except (KeyError, TypeError, ValueError, InvalidOperation):
+            raise HTTPException(status_code=422, detail="Некорректные поля ценового наблюдения.") from None
+        if not values["price_value"].is_finite() or values["price_value"] < 0:
+            raise HTTPException(status_code=422, detail="Цена должна быть неотрицательным числом.")
+        price_id = _as_id(args, "price_id", optional=True)
+        return repository.save_price(user.user_id, values, price_id)
+    if operation == "delete_price":
+        _require_roles(user, "administrator")
+        return repository.delete_price(user.user_id, _as_id(args, "price_id"))
+    if operation == "comparisons":
+        return repository.comparisons(
+            _as_id(args, "period_id", optional=True),
+            _as_id(args, "product_id", optional=True),
+            _as_id(args, "district_id", optional=True),
+        )
+    if operation == "save_report":
+        name = args.get("name")
+        if not isinstance(name, str) or not 2 <= len(name.strip()) <= 200:
+            raise HTTPException(status_code=422, detail="Название отчёта должно содержать от 2 до 200 символов.")
+        return repository.save_report(
+            user.user_id,
+            _as_id(args, "period_id"),
+            name.strip(),
+            _as_id(args, "product_id", optional=True),
+            _as_id(args, "district_id", optional=True),
+        )
+    if operation == "reports":
+        return repository.reports(user.user_id)
+    if operation == "recent_audit":
+        _require_roles(user, "administrator")
+        try:
+            limit = max(1, min(500, int(args.get("limit", 200))))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=422, detail="Некорректный лимит записей.") from None
+        return repository.recent_audit(limit)
+    if operation == "users":
+        _require_roles(user, "administrator")
+        return repository.users()
+    if operation == "set_user_active":
+        _require_roles(user, "administrator")
+        active = args.get("active")
+        if not isinstance(active, bool):
+            raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
+        return repository.set_user_active(
+            user.user_id, _as_id(args, "target_id"), active
+        )
+
+    raise HTTPException(status_code=404, detail="Операция API не найдена.")
+
+
+def create_app(
+    database: Database | None = None,
+    token_secret: str | None = None,
+    repository: Repository | None = None,
+    auth_service: AuthService | None = None,
+    check_database_on_startup: bool | None = None,
+) -> FastAPI:
+    @asynccontextmanager
+    async def lifespan(application: FastAPI):
+        if application.state.database is None:
+            application.state.database = Database(database_url())
+        if application.state.check_database_on_startup:
+            application.state.database.check_connection()
+            application.state.database.verify_schema()
+        if application.state.token_secret is None:
+            application.state.token_secret = api_token_secret()
+        yield
+
+    app = FastAPI(
+        title="Мониторинг цен Коми API",
+        description=(
+            "API настольного приложения. Все операции с PostgreSQL выполняются "
+            "на сервере; клиенту не передаются реквизиты базы данных."
+        ),
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url=f"{API_PREFIX}/docs",
+        redoc_url=None,
+        openapi_url=f"{API_PREFIX}/openapi.json",
+    )
+    app.state.database = database
+    app.state.token_secret = token_secret
+    app.state.repository = repository
+    app.state.auth_service = auth_service
+    app.state.check_database_on_startup = (
+        database is None
+        if check_database_on_startup is None
+        else check_database_on_startup
+    )
+    attempts = _AuthAttemptLimiter()
+
+    def get_database(request: Request) -> Database:
+        if request.app.state.database is None:
+            request.app.state.database = Database(database_url())
+        return request.app.state.database
+
+    def get_repository(request: Request) -> Repository:
+        if request.app.state.repository is None:
+            request.app.state.repository = Repository(get_database(request))
+        return request.app.state.repository
+
+    def get_auth_service(request: Request) -> AuthService:
+        if request.app.state.auth_service is None:
+            request.app.state.auth_service = AuthService(get_database(request))
+        return request.app.state.auth_service
+
+    def get_secret(request: Request) -> str:
+        if request.app.state.token_secret is None:
+            request.app.state.token_secret = api_token_secret()
+        return request.app.state.token_secret
+
+    def current_user(request: Request) -> User:
+        authorization = request.headers.get("Authorization", "")
+        scheme, _, token = authorization.partition(" ")
+        if scheme.casefold() != "bearer" or not token:
+            raise HTTPException(status_code=401, detail="Требуется войти в систему.")
+        payload = read_access_token(token, get_secret(request))
+        if payload is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Срок действия сеанса истёк. Войдите в приложение ещё раз.",
+            )
+        user = get_auth_service(request).user_by_id(payload["sub"])
+        if user is None:
+            raise HTTPException(
+                status_code=401,
+                detail="Учётная запись неактивна. Обратитесь к администратору.",
+            )
+        return user
+
+    @app.middleware("http")
+    async def limit_auth_attempts(request: Request, call_next):
+        key = None
+        if request.url.path in {
+            f"{API_PREFIX}/auth/login",
+            f"{API_PREFIX}/auth/register",
+        }:
+            client_host = request.client.host if request.client else "unknown"
+            if client_host in {"127.0.0.1", "::1"}:
+                forwarded = request.headers.get("X-Forwarded-For", "")
+                if forwarded.strip():
+                    client_host = forwarded.split(",", 1)[0].strip()[:100]
+            key = f"{client_host}:{request.url.path}"
+            if not attempts.allow(key):
+                return JSONResponse(
+                    status_code=429,
+                    content={"detail": "Слишком много попыток. Подождите 15 минут."},
+                    headers={"Retry-After": "900"},
+                )
+        response = await call_next(request)
+        if key:
+            if response.status_code >= 400:
+                attempts.record_failure(key)
+            else:
+                attempts.clear(key)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        return response
+
+    @app.get(f"{API_PREFIX}/healthz")
+    def healthz(request: Request) -> dict[str, str]:
+        try:
+            database = get_database(request)
+            database.check_connection()
+            missing = database.missing_tables()
+        except Exception:
+            logger.exception("API health check could not reach PostgreSQL")
+            raise HTTPException(status_code=503, detail="База данных недоступна.") from None
+        if missing:
+            raise HTTPException(
+                status_code=503,
+                detail="Не найдена схема приложения в PostgreSQL.",
+            )
+        return {"status": "ok"}
+
+    @app.post(f"{API_PREFIX}/auth/login")
+    def login(payload: LoginPayload, request: Request) -> dict[str, Any]:
+        user, error = get_auth_service(request).authenticate(
+            payload.login, payload.password
+        )
+        if error or user is None:
+            raise HTTPException(status_code=401, detail=error or "Не удалось выполнить вход.")
+        return {
+            "access_token": issue_access_token(user.user_id, get_secret(request)),
+            "token_type": "bearer",
+            "expires_in": 8 * 60 * 60,
+            "user": _user_payload(user),
+        }
+
+    @app.post(f"{API_PREFIX}/auth/register", status_code=201)
+    def register(payload: RegistrationPayload, request: Request) -> dict[str, Any]:
+        try:
+            user, error = get_auth_service(request).register_viewer(
+                payload.login, payload.password, payload.full_name
+            )
+        except psycopg.errors.UniqueViolation:
+            raise HTTPException(status_code=409, detail="Этот логин уже занят.") from None
+        if error or user is None:
+            raise HTTPException(status_code=422, detail=error or "Не удалось создать аккаунт.")
+        return {
+            "access_token": issue_access_token(user.user_id, get_secret(request)),
+            "token_type": "bearer",
+            "expires_in": 8 * 60 * 60,
+            "user": _user_payload(user),
+        }
+
+    @app.get(f"{API_PREFIX}/auth/me")
+    def me(request: Request) -> dict[str, Any]:
+        return _user_payload(current_user(request))
+
+    @app.post(f"{API_PREFIX}/auth/logout")
+    def logout(request: Request) -> dict[str, bool]:
+        user = current_user(request)
+        get_auth_service(request).logout(user)
+        return {"logged_out": True}
+
+    @app.post(f"{API_PREFIX}/rpc/{{operation}}")
+    def rpc(
+        operation: str,
+        payload: RpcPayload,
+        request: Request,
+    ) -> Any:
+        user = current_user(request)
+        repository = get_repository(request)
+        try:
+            return _serialize(_dispatch_rpc(operation, payload.args, user, repository))
+        except HTTPException:
+            raise
+        except TwoGisApiError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from None
+        except ValueError as error:
+            raise HTTPException(status_code=400, detail=str(error)) from None
+        except psycopg.IntegrityError:
+            raise HTTPException(
+                status_code=409,
+                detail="Запись конфликтует с существующими данными.",
+            ) from None
+        except Exception:
+            logger.exception("API RPC operation failed: %s", operation)
+            raise HTTPException(status_code=500, detail="Внутренняя ошибка API.") from None
+
+    @app.post(f"{API_PREFIX}/imports")
+    async def import_csv(
+        request: Request,
+        source_id: str | None = Header(default=None, alias="X-Source-ID"),
+        filename_b64: str | None = Header(
+            default=None, alias="X-Upload-Filename-B64"
+        ),
+    ) -> dict[str, Any]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        if not source_id or not filename_b64:
+            raise HTTPException(
+                status_code=422,
+                detail="Не указаны источник импорта и имя CSV-файла.",
+            )
+        try:
+            parsed_source_id = int(source_id)
+        except ValueError:
+            raise HTTPException(status_code=422, detail="Некорректный ID источника.") from None
+        try:
+            filename = base64.urlsafe_b64decode(
+                filename_b64 + "=" * (-len(filename_b64) % 4)
+            ).decode("utf-8")
+        except (ValueError, UnicodeDecodeError):
+            raise HTTPException(status_code=422, detail="Некорректное имя CSV-файла.") from None
+        if not filename.casefold().endswith(".csv") or len(filename) > 255:
+            raise HTTPException(status_code=422, detail="Нужно передать CSV-файл.")
+
+        body = bytearray()
+        async for chunk in request.stream():
+            body.extend(chunk)
+            if len(body) > MAX_CSV_BYTES:
+                raise HTTPException(status_code=413, detail="CSV-файл не должен превышать 10 МБ.")
+        if not body:
+            raise HTTPException(status_code=422, detail="CSV-файл пуст.")
+
+        temporary_directory = tempfile.mkdtemp(prefix="komi-price-import-")
+        safe_name = Path(filename).name
+        upload_path = Path(temporary_directory) / safe_name
+        upload_path.write_bytes(body)
+        try:
+            batch_id, loaded, failed, errors = get_repository(request).import_prices(
+                user.user_id, parsed_source_id, upload_path
+            )
+        except ValueError as error:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except Exception:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            logger.exception("CSV import failed")
+            raise HTTPException(status_code=400, detail="Не удалось обработать CSV-файл.") from None
+        shutil.rmtree(temporary_directory, ignore_errors=True)
+        return {
+            "batch_id": batch_id,
+            "loaded": loaded,
+            "failed": failed,
+            "errors": list(errors),
+        }
+
+    @app.get(f"{API_PREFIX}/exports/prices.csv")
+    def export_csv(
+        request: Request,
+        search: str = "",
+        product_id: int | None = None,
+        district_id: int | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 500,
+    ) -> FileResponse:
+        current_user(request)
+        filters: dict[str, Any] = {
+            "search": search[:120],
+            "product_id": product_id,
+            "district_id": district_id,
+            "date_from": date_from,
+            "date_to": date_to,
+            "limit": max(1, min(2000, limit)),
+        }
+        temporary_directory = tempfile.mkdtemp(prefix="komi-price-export-")
+        export_path = Path(temporary_directory) / "price_observations.csv"
+        try:
+            count = get_repository(request).export_prices(export_path, **filters)
+        except Exception:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            logger.exception("CSV export failed")
+            raise HTTPException(status_code=500, detail="Не удалось создать экспорт CSV.") from None
+        return FileResponse(
+            export_path,
+            media_type="text/csv; charset=utf-8",
+            filename="price_observations.csv",
+            headers={"X-Export-Count": str(count)},
+            background=BackgroundTask(
+                shutil.rmtree, temporary_directory, ignore_errors=True
+            ),
+        )
+
+    @app.exception_handler(Exception)
+    async def unhandled_error(request: Request, error: Exception) -> JSONResponse:
+        logger.error(
+            "Unhandled API error",
+            exc_info=(type(error), error, error.__traceback__),
+        )
+        return JSONResponse(
+            status_code=500,
+            content={"detail": "Внутренняя ошибка API."},
+        )
+
+    return app
+
+
+app = create_app()
+
+
+def main() -> None:
+    uvicorn.run(
+        app,
+        host=api_host(),
+        port=api_port(),
+        proxy_headers=False,
+        server_header=False,
+    )
+
+
+if __name__ == "__main__":
+    main()

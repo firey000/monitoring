@@ -1,0 +1,389 @@
+from __future__ import annotations
+
+import base64
+import json
+from datetime import date, datetime
+from decimal import Decimal
+from pathlib import Path
+from typing import Any
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+from .auth import User
+from .config import api_base_url
+from .external_api import StoreSearchResult
+
+
+class ApiClientError(RuntimeError):
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        self.status_code = status_code
+
+
+def _json_default(value: Any) -> str:
+    if isinstance(value, (date, datetime)):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return str(value)
+    raise TypeError(f"Cannot encode {type(value).__name__} as JSON.")
+
+
+def _user_from_payload(payload: dict[str, Any]) -> User:
+    user = payload.get("user", payload)
+    return User(
+        user_id=int(user["user_id"]),
+        login=str(user["login"]),
+        full_name=str(user["full_name"]),
+        roles=frozenset(str(role) for role in user["roles"]),
+    )
+
+
+class ApiClient:
+    """Small synchronous HTTP client for the desktop application's API."""
+
+    def __init__(self, base_url: str | None = None, timeout: float = 20):
+        self.base_url = (base_url or api_base_url()).rstrip("/")
+        self.timeout = timeout
+        self.access_token: str | None = None
+
+    def _open(
+        self,
+        path: str,
+        method: str = "GET",
+        body: bytes | None = None,
+        headers: dict[str, str] | None = None,
+        timeout: float | None = None,
+    ):
+        request_headers = {
+            "Accept": "application/json",
+            "User-Agent": "KomiPriceMonitor/1.0",
+        }
+        if headers:
+            request_headers.update(headers)
+        if self.access_token:
+            request_headers["Authorization"] = f"Bearer {self.access_token}"
+        request = Request(
+            f"{self.base_url}/{path.lstrip('/')}",
+            data=body,
+            headers=request_headers,
+            method=method,
+        )
+        try:
+            return urlopen(request, timeout=timeout or self.timeout)
+        except HTTPError as error:
+            try:
+                payload = json.loads(error.read(32_768).decode("utf-8"))
+                message = payload.get("detail") or payload.get("message")
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+                message = None
+            if not isinstance(message, str):
+                message = {
+                    401: "Войдите в приложение ещё раз.",
+                    403: "У вашей учётной записи недостаточно прав.",
+                    409: "Логин уже занят или запись конфликтует с данными.",
+                    429: "Слишком много запросов. Подождите и попробуйте снова.",
+                }.get(error.code, f"Сервер API вернул HTTP {error.code}.")
+            raise ApiClientError(message, error.code) from None
+        except (URLError, TimeoutError):
+            raise ApiClientError(
+                "Не удалось связаться с API. Проверьте, что сервер запущен "
+                "и адрес API_BASE_URL указан правильно."
+            ) from None
+
+    def request(
+        self,
+        path: str,
+        method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> Any:
+        body = None
+        headers = None
+        if payload is not None:
+            body = json.dumps(
+                payload, ensure_ascii=False, default=_json_default
+            ).encode("utf-8")
+            headers = {"Content-Type": "application/json; charset=utf-8"}
+        with self._open(path, method, body, headers) as response:
+            if response.status == 204:
+                return None
+            return json.loads(response.read().decode("utf-8"))
+
+    def check_connection(self) -> None:
+        self.request("healthz")
+
+    def authenticate(self, login: str, password: str) -> tuple[User | None, str | None]:
+        try:
+            payload = self.request(
+                "auth/login",
+                "POST",
+                {"login": login, "password": password},
+            )
+        except ApiClientError as error:
+            return None, str(error)
+        self.access_token = str(payload["access_token"])
+        return _user_from_payload(payload), None
+
+    def register(
+        self, login: str, password: str, full_name: str
+    ) -> tuple[User | None, str | None]:
+        try:
+            payload = self.request(
+                "auth/register",
+                "POST",
+                {
+                    "login": login,
+                    "password": password,
+                    "full_name": full_name,
+                },
+            )
+        except ApiClientError as error:
+            return None, str(error)
+        self.access_token = str(payload["access_token"])
+        return _user_from_payload(payload), None
+
+    def logout(self) -> None:
+        try:
+            if self.access_token:
+                self.request("auth/logout", "POST", {})
+        finally:
+            self.access_token = None
+
+    def rpc(self, operation: str, args: dict[str, Any] | None = None) -> Any:
+        return self.request(
+            f"rpc/{operation}", "POST", {"args": args or {}}
+        )
+
+    def upload_csv(self, source_id: int, file_path: str | Path) -> dict[str, Any]:
+        path = Path(file_path)
+        if path.suffix.casefold() != ".csv":
+            raise ApiClientError("Для импорта выберите файл CSV.")
+        if path.stat().st_size > 10_000_000:
+            raise ApiClientError("Размер CSV-файла не должен превышать 10 МБ.")
+        raw = path.read_bytes()
+        if len(raw) > 10_000_000:
+            raise ApiClientError("Размер CSV-файла не должен превышать 10 МБ.")
+        headers = {
+            "Content-Type": "text/csv; charset=utf-8",
+            "X-Source-ID": str(source_id),
+            "X-Upload-Filename-B64": base64.urlsafe_b64encode(
+                path.name.encode("utf-8")
+            ).decode("ascii"),
+        }
+        with self._open("imports", "POST", raw, headers, timeout=90) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def download_csv(
+        self, file_path: str | Path, filters: dict[str, Any] | None = None
+    ) -> int:
+        query = ""
+        if filters:
+            query = "?" + urlencode(
+                {key: _json_default(value) if isinstance(value, (date, datetime, Decimal)) else value
+                 for key, value in filters.items()}
+            )
+        with self._open(
+            f"exports/prices.csv{query}", "GET", timeout=60
+        ) as response:
+            content = response.read(20_000_000)
+            if len(content) >= 20_000_000:
+                raise ApiClientError("Экспорт превышает допустимый размер файла.")
+            Path(file_path).write_bytes(content)
+            try:
+                return int(response.headers.get("X-Export-Count", "0"))
+            except ValueError:
+                return 0
+
+
+def _decode_rows(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    datetime_fields = {"observed_at", "created_at", "started_at", "finished_at"}
+    date_fields = {"date_from", "date_to"}
+    decimal_fields = {
+        "price_value",
+        "min_price",
+        "max_price",
+        "avg_price",
+        "latitude",
+        "longitude",
+    }
+    decoded: list[dict[str, Any]] = []
+    for row in rows:
+        values = dict(row)
+        for key, value in tuple(values.items()):
+            if value is None or not isinstance(value, str):
+                continue
+            if key in datetime_fields:
+                try:
+                    values[key] = datetime.fromisoformat(value)
+                except ValueError:
+                    pass
+            elif key in date_fields:
+                try:
+                    values[key] = date.fromisoformat(value)
+                except ValueError:
+                    pass
+            elif key in decimal_fields:
+                try:
+                    values[key] = Decimal(value)
+                except Exception:
+                    pass
+        decoded.append(values)
+    return decoded
+
+
+class RemoteRepository:
+    """Repository-compatible adapter that sends all application data calls to the API."""
+
+    def __init__(self, client: ApiClient):
+        self.client = client
+
+    def dashboard(self):
+        return self.client.rpc("dashboard")
+
+    def products(self):
+        return self.client.rpc("products")
+
+    def product_catalog(self):
+        return self.client.rpc("product_catalog")
+
+    def save_product(self, user_id: int, values: dict[str, Any], product_id: int | None = None):
+        return self.client.rpc(
+            "save_product", {"values": values, "product_id": product_id}
+        )
+
+    def set_product_active(self, user_id: int, product_id: int, active: bool):
+        return self.client.rpc(
+            "set_product_active", {"product_id": product_id, "active": active}
+        )
+
+    def districts(self):
+        return self.client.rpc("districts")
+
+    def stores(self):
+        return self.client.rpc("stores")
+
+    def store_catalog(self):
+        return _decode_rows(self.client.rpc("store_catalog"))
+
+    def save_store(self, user_id: int, values: dict[str, Any], store_id: int | None = None):
+        return self.client.rpc(
+            "save_store", {"values": values, "store_id": store_id}
+        )
+
+    def set_store_active(self, user_id: int, store_id: int, active: bool):
+        return self.client.rpc(
+            "set_store_active", {"store_id": store_id, "active": active}
+        )
+
+    def update_store_coordinates(
+        self, user_id: int, store_id: int, latitude: float, longitude: float
+    ):
+        return self.client.rpc(
+            "update_store_coordinates",
+            {
+                "store_id": store_id,
+                "latitude": latitude,
+                "longitude": longitude,
+            },
+        )
+
+    def district_catalog(self):
+        return self.client.rpc("district_catalog")
+
+    def save_district(
+        self, user_id: int, values: dict[str, Any], district_id: int | None = None
+    ):
+        return self.client.rpc(
+            "save_district", {"values": values, "district_id": district_id}
+        )
+
+    def periods(self):
+        return _decode_rows(self.client.rpc("periods"))
+
+    def sources(self):
+        return self.client.rpc("sources")
+
+    def ensure_two_gis_source(self):
+        return self.client.rpc("ensure_two_gis_source")
+
+    def list_prices(self, **filters: Any):
+        return _decode_rows(self.client.rpc("list_prices", filters))
+
+    def price(self, price_id: int):
+        row = self.client.rpc("price", {"price_id": price_id})
+        return _decode_rows([row])[0] if row else None
+
+    def save_price(
+        self, user_id: int, values: dict[str, Any], price_id: int | None = None
+    ):
+        return self.client.rpc(
+            "save_price", {"values": values, "price_id": price_id}
+        )
+
+    def delete_price(self, user_id: int, price_id: int):
+        return self.client.rpc("delete_price", {"price_id": price_id})
+
+    def comparisons(
+        self, period_id: int | None, product_id: int | None, district_id: int | None
+    ):
+        return _decode_rows(
+            self.client.rpc(
+                "comparisons",
+                {
+                    "period_id": period_id,
+                    "product_id": product_id,
+                    "district_id": district_id,
+                },
+            )
+        )
+
+    def save_report(
+        self,
+        user_id: int,
+        period_id: int,
+        name: str,
+        product_id: int | None,
+        district_id: int | None,
+    ):
+        return self.client.rpc(
+            "save_report",
+            {
+                "period_id": period_id,
+                "name": name,
+                "product_id": product_id,
+                "district_id": district_id,
+            },
+        )
+
+    def reports(self, user_id: int):
+        return _decode_rows(self.client.rpc("reports"))
+
+    def recent_audit(self, limit: int = 200):
+        return _decode_rows(self.client.rpc("recent_audit", {"limit": limit}))
+
+    def users(self):
+        return _decode_rows(self.client.rpc("users"))
+
+    def set_user_active(self, actor_id: int, target_id: int, active: bool):
+        return self.client.rpc(
+            "set_user_active", {"target_id": target_id, "active": active}
+        )
+
+    def import_prices(self, user_id: int, import_source_id: int, file_path: str | Path):
+        payload = self.client.upload_csv(import_source_id, file_path)
+        return (
+            int(payload["batch_id"]),
+            int(payload["loaded"]),
+            int(payload["failed"]),
+            tuple(str(error) for error in payload["errors"]),
+        )
+
+    def export_prices(self, file_path: str | Path, **filters: Any):
+        return self.client.download_csv(file_path, filters)
+
+    def search_stores(self, query: str) -> StoreSearchResult:
+        payload = self.client.rpc("search_two_gis", {"query": query})
+        return StoreSearchResult(
+            stores=tuple(payload["stores"]),
+            from_cache=bool(payload["from_cache"]),
+        )
