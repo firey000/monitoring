@@ -13,14 +13,17 @@
 from __future__ import annotations
 
 import hashlib
+import http.client
 import logging
 import json
+import socket
+import ssl
 import threading
 import time
 from dataclasses import dataclass
 from math import isfinite
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
 from .repository import Repository
@@ -221,6 +224,40 @@ def _is_complete_json(buffer: bytearray) -> bool:
     return True
 
 
+def _open_ipv4(request: Request, timeout: int) -> http.client.HTTPResponse:
+    """Открывает HTTPS-запрос только по IPv4.
+
+    На некоторых сетях IPv6 не пропускает большие ответы: тело обрывается, и запрос
+    висит до таймаута. Ответ и ошибки такие же, как у urlopen.
+    """
+    parts = urlsplit(request.full_url)
+    if parts.scheme != "https":
+        return urlopen(request, timeout=timeout)
+    host = parts.hostname or ""
+    path = parts.path + (f"?{parts.query}" if parts.query else "")
+    try:
+        address = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)[0][4]
+        raw_socket = socket.create_connection(address, timeout=timeout)
+        sock = ssl.create_default_context().wrap_socket(raw_socket, server_hostname=host)
+    except OSError as error:
+        raise URLError(error) from None
+    headers = {"Host": host, "Connection": "close", **dict(request.headers)}
+    head = f"GET {path} HTTP/1.1\r\n" + "".join(f"{k}: {v}\r\n" for k, v in headers.items()) + "\r\n"
+    try:
+        sock.sendall(head.encode("latin-1"))
+        response = http.client.HTTPResponse(sock, method="GET")
+        response.begin()
+    except OSError as error:
+        sock.close()
+        raise URLError(error) from None
+    if response.status >= 400:
+        code, reason, response_headers = response.status, response.reason, response.headers
+        response.close()
+        sock.close()
+        raise HTTPError(request.full_url, code, reason, response_headers, None)
+    return response
+
+
 def _read_json_body(response: object) -> bytes:
     """Читает тело ответа по кускам и останавливается, как только JSON уже полный.
 
@@ -317,7 +354,7 @@ class GeoapifyPlacesService:
         )
         self.rate_limiter.wait()
         try:
-            with urlopen(request, timeout=timeout) as response:
+            with _open_ipv4(request, timeout) as response:
                 raw_body = _read_json_body(response)
         except HTTPError as error:
             if error.code in (401, 403):
