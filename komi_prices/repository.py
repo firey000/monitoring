@@ -404,23 +404,73 @@ class Repository:
                 """
             ).fetchall()
 
-    def ensure_two_gis_source(self) -> int:
+    def ensure_search_source(self) -> int:
+        """Источник для магазинов, найденных через OpenStreetMap Nominatim."""
         with self.database.transaction() as connection:
             row = connection.execute(
                 """
                 INSERT INTO data_source (name, source_type, base_url, is_active)
                 VALUES (
-                    '2GIS Catalog API',
+                    'OpenStreetMap Nominatim',
                     'gis',
-                    'https://catalog.api.2gis.com/3.0/items',
+                    'https://nominatim.openstreetmap.org',
                     TRUE
                 )
                 ON CONFLICT (name) DO UPDATE
-                SET base_url = EXCLUDED.base_url, is_active = TRUE
+                SET is_active = TRUE
                 RETURNING source_id
                 """
             ).fetchone()
             return int(row["source_id"])
+
+    def set_user_role(self, actor_id: int, target_id: int, role_name: str) -> None:
+        """Заменяет единственную роль пользователя. Последнего администратора понизить нельзя."""
+        allowed = ("administrator", "operator", "analyst", "viewer")
+        if role_name not in allowed:
+            raise ValueError("Неизвестная роль.")
+        with self.database.transaction() as connection:
+            if connection.execute(
+                "SELECT 1 FROM user_account WHERE user_id = %s FOR UPDATE", (target_id,)
+            ).fetchone() is None:
+                raise ValueError("Пользователь не найден.")
+            old_roles = [
+                row["name"]
+                for row in connection.execute(
+                    """
+                    SELECT role.name
+                    FROM user_role AS assignment
+                    JOIN role ON role.role_id = assignment.role_id
+                    WHERE assignment.user_id = %s
+                    """,
+                    (target_id,),
+                ).fetchall()
+            ]
+            if "administrator" in old_roles and role_name != "administrator":
+                remaining = connection.execute(
+                    """
+                    SELECT count(*) AS count
+                    FROM user_account AS account
+                    JOIN user_role AS assignment ON assignment.user_id = account.user_id
+                    JOIN role ON role.role_id = assignment.role_id
+                    WHERE account.is_active AND role.name = 'administrator'
+                      AND account.user_id <> %s
+                    """,
+                    (target_id,),
+                ).fetchone()["count"]
+                if remaining == 0:
+                    raise ValueError("Нельзя понизить последнего активного администратора.")
+            connection.execute("DELETE FROM user_role WHERE user_id = %s", (target_id,))
+            connection.execute(
+                """
+                INSERT INTO user_role (user_id, role_id)
+                SELECT %s, role_id FROM role WHERE name = %s
+                """,
+                (target_id, role_name),
+            )
+            _write_audit(
+                connection, actor_id, "user_role", target_id, "update",
+                {"roles": old_roles}, {"roles": [role_name]},
+            )
 
     def get_api_cache(
         self, source_id: int, request_key: str
@@ -727,7 +777,8 @@ class Repository:
             return connection.execute(
                 """
                 SELECT report.report_id, report.name, report.report_type,
-                       report.created_at, period.label AS period_label
+                       report.created_at, report.period_id, report.product_id,
+                       report.district_id, period.label AS period_label
                 FROM report
                 JOIN period ON period.period_id = report.period_id
                 WHERE report.user_id = %s

@@ -173,6 +173,14 @@ class ApiClient:
         with self._open("imports", "POST", raw, headers, timeout=90) as response:
             return json.loads(response.read().decode("utf-8"))
 
+    def download_dataset(self, dataset: str, file_path: str | Path) -> None:
+        """Скачивает серверную выгрузку products, stores или audit (CSV, разделитель «;»)."""
+        with self._open(f"exports/{dataset}.csv", "GET", timeout=60) as response:
+            content = response.read(20_000_000)
+            if len(content) >= 20_000_000:
+                raise ApiClientError("Выгрузка превышает допустимый размер файла.")
+            Path(file_path).write_bytes(content)
+
     def download_csv(
         self, file_path: str | Path, filters: dict[str, Any] | None = None
     ) -> int:
@@ -303,8 +311,11 @@ class RemoteRepository:
     def sources(self):
         return self.client.rpc("sources")
 
-    def ensure_two_gis_source(self):
-        return self.client.rpc("ensure_two_gis_source")
+    def set_user_role(self, actor_id: int, target_id: int, role_name: str):
+        return self.client.rpc("set_user_role", {"target_id": target_id, "role": role_name})
+
+    def ensure_search_source(self):
+        return self.client.rpc("ensure_search_source")
 
     def list_prices(self, **filters: Any):
         return _decode_rows(self.client.rpc("list_prices", filters))
@@ -382,7 +393,7 @@ class RemoteRepository:
         return self.client.download_csv(file_path, filters)
 
     def search_stores(self, query: str) -> StoreSearchResult:
-        payload = self.client.rpc("search_two_gis", {"query": query})
+        payload = self.client.rpc("search_stores", {"query": query})
         return StoreSearchResult(
             stores=tuple(payload["stores"]),
             from_cache=bool(payload["from_cache"]),

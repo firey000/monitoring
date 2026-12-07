@@ -11,10 +11,10 @@ from .database import Database
 
 
 def _new_password() -> str:
-    first = getpass("Новый пароль (не менее 12 символов): ")
+    first = getpass("Новый пароль (не менее 8 символов): ")
     second = getpass("Повторите пароль: ")
-    if len(first) < 12:
-        raise SystemExit("Пароль должен содержать не менее 12 символов.")
+    if len(first) < 8:
+        raise SystemExit("Пароль должен содержать не менее 8 символов.")
     if first != second:
         raise SystemExit("Пароли не совпали.")
     return first

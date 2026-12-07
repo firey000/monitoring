@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import csv
+import io
+
 import base64
 import logging
 import shutil
@@ -15,15 +18,22 @@ from typing import Any
 import psycopg
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .api_security import issue_access_token, read_access_token
 from .auth import AuthService, User
-from .config import api_host, api_port, api_token_secret, database_url, two_gis_api_key
+from .config import (
+    api_host,
+    api_port,
+    api_token_secret,
+    database_url,
+    nominatim_contact,
+    nominatim_url,
+)
 from .database import Database
-from .external_api import TwoGisApiError, TwoGisService
+from .external_api import StoreSearchError, StoreSearchService
 from .repository import Repository
 
 logger = logging.getLogger("komi_prices.api")
@@ -38,7 +48,7 @@ class LoginPayload(BaseModel):
 
 class RegistrationPayload(LoginPayload):
     login: str = Field(min_length=3, max_length=60)
-    password: str = Field(min_length=12, max_length=256)
+    password: str = Field(min_length=8, max_length=256)
     full_name: str = Field(min_length=1, max_length=150)
 
 
@@ -140,6 +150,28 @@ def _as_datetime(value: Any, name: str) -> datetime:
         raise HTTPException(status_code=422, detail=f"Поле {name} должно содержать дату и время.") from None
 
 
+def _csv_text(rows: list[Any]) -> str:
+    """Строки БД в CSV с разделителем «;» и BOM для Excel."""
+    if not rows:
+        return "\ufeff"
+    columns = list(rows[0].keys())
+    buffer = io.StringIO()
+    writer = csv.DictWriter(buffer, fieldnames=columns, delimiter=";")
+    writer.writeheader()
+    for row in rows:
+        writer.writerow(
+            {
+                key: ""
+                if row[key] is None
+                else row[key].isoformat()
+                if hasattr(row[key], "isoformat")
+                else str(row[key])
+                for key in columns
+            }
+        )
+    return "\ufeff" + buffer.getvalue()
+
+
 def _values(args: dict[str, Any]) -> dict[str, Any]:
     value = args.get("values")
     if not isinstance(value, dict):
@@ -227,16 +259,18 @@ def _dispatch_rpc(
         return repository.periods()
     if operation == "sources":
         return repository.sources()
-    if operation == "ensure_two_gis_source":
+    if operation == "ensure_search_source":
         _require_roles(user, "administrator")
-        return repository.ensure_two_gis_source()
-    if operation == "search_two_gis":
+        return repository.ensure_search_source()
+    if operation == "search_stores":
         query = args.get("query")
         if not isinstance(query, str):
             raise HTTPException(status_code=422, detail="Укажите текст поиска.")
         try:
-            result = TwoGisService(repository, two_gis_api_key()).search_stores(query)
-        except TwoGisApiError as error:
+            result = StoreSearchService(
+                repository, nominatim_url(), nominatim_contact()
+            ).search_stores(query)
+        except StoreSearchError as error:
             raise HTTPException(status_code=502, detail=str(error)) from None
         return {
             "stores": list(result.stores),
@@ -312,6 +346,14 @@ def _dispatch_rpc(
     if operation == "users":
         _require_roles(user, "administrator")
         return repository.users()
+    if operation == "set_user_role":
+        _require_roles(user, "administrator")
+        role_name = args.get("role")
+        if not isinstance(role_name, str):
+            raise HTTPException(status_code=422, detail="Укажите роль.")
+        return repository.set_user_role(
+            user.user_id, _as_id(args, "target_id"), role_name
+        )
     if operation == "set_user_active":
         _require_roles(user, "administrator")
         active = args.get("active")
@@ -503,7 +545,7 @@ def create_app(
             return _serialize(_dispatch_rpc(operation, payload.args, user, repository))
         except HTTPException:
             raise
-        except TwoGisApiError as error:
+        except StoreSearchError as error:
             raise HTTPException(status_code=502, detail=str(error)) from None
         except ValueError as error:
             raise HTTPException(status_code=400, detail=str(error)) from None
@@ -610,6 +652,26 @@ def create_app(
             background=BackgroundTask(
                 shutil.rmtree, temporary_directory, ignore_errors=True
             ),
+        )
+
+    @app.get(f"{API_PREFIX}/exports/{{dataset}}.csv")
+    def export_dataset(request: Request, dataset: str) -> Response:
+        """CSV-выгрузка справочников и журнала через API (наблюдения — см. prices.csv)."""
+        user = current_user(request)
+        repository = get_repository(request)
+        if dataset == "products":
+            rows = repository.product_catalog()
+        elif dataset == "stores":
+            rows = repository.store_catalog()
+        elif dataset == "audit":
+            _require_roles(user, "administrator")
+            rows = repository.recent_audit(500)
+        else:
+            raise HTTPException(status_code=404, detail="Набор данных не найден.")
+        return Response(
+            content=_csv_text(rows),
+            media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="{dataset}.csv"'},
         )
 
     @app.exception_handler(Exception)

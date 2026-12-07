@@ -29,9 +29,17 @@ def database_url() -> str:
     return value
 
 
-def two_gis_api_key() -> str:
+def nominatim_contact() -> str:
+    """Контакт для User-Agent запросов к Nominatim (например, e-mail преподавателя)."""
     load_dotenv(APP_DIR / ".env")
-    return os.getenv("TWOGIS_API_KEY", "").strip()
+    return os.getenv("NOMINATIM_CONTACT", "").strip()
+
+
+def nominatim_url() -> str:
+    """Адрес поиска Nominatim. Можно заменить на собственный экземпляр."""
+    load_dotenv(APP_DIR / ".env")
+    value = os.getenv("NOMINATIM_URL", "").strip()
+    return value or "https://nominatim.openstreetmap.org/search"
 
 
 def api_base_url() -> str:

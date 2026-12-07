@@ -73,8 +73,8 @@ class AuthService:
             return None, "Логин должен содержать от 3 до 60 символов."
         if not normalized_name or len(normalized_name) > 150:
             return None, "Укажите имя длиной не более 150 символов."
-        if len(password) < 12:
-            return None, "Пароль должен содержать не менее 12 символов."
+        if len(password) < 8:
+            return None, "Пароль должен содержать не менее 8 символов."
 
         with self.database.transaction() as connection:
             connection.execute(
