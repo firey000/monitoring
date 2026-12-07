@@ -358,10 +358,13 @@ def _dispatch_rpc(
         try:
             values["product_id"] = int(values["product_id"])
             values["store_id"] = int(values["store_id"])
-            values["period_id"] = int(values["period_id"])
             values["source_id"] = int(values["source_id"])
             values["price_value"] = Decimal(str(values["price_value"]))
             values["observed_at"] = _as_datetime(values["observed_at"], "observed_at")
+            if values.get("period_id") in (None, ""):
+                values["period_id"] = repository.period_for_date(values["observed_at"].date())
+            else:
+                values["period_id"] = int(values["period_id"])
         except (KeyError, TypeError, ValueError, InvalidOperation):
             raise HTTPException(status_code=422, detail="Некорректные поля ценового наблюдения.") from None
         if not values["price_value"].is_finite() or values["price_value"] < 0:

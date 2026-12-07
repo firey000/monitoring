@@ -941,6 +941,30 @@ class Repository:
             )
         return row["report_id"]
 
+    def period_for_date(self, day: date) -> int:
+        """Период справочника, который покрывает дату (самый короткий). Нет такого — создаётся месяц."""
+        covering = """
+            SELECT period_id FROM period
+            WHERE date_from <= %s AND date_to >= %s
+            ORDER BY (date_to - date_from), period_id
+            LIMIT 1
+        """
+        with self.database.transaction() as connection:
+            row = connection.execute(covering, (day, day)).fetchone()
+            if row is None:
+                last_day = calendar.monthrange(day.year, day.month)[1]
+                connection.execute(
+                    """
+                    INSERT INTO period (period_type, date_from, date_to, label)
+                    VALUES ('month', %s, %s, %s)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    (day.replace(day=1), day.replace(day=last_day),
+                     f"{MONTH_NAMES[day.month - 1]} {day.year}"),
+                )
+                row = connection.execute(covering, (day, day)).fetchone()
+            return row["period_id"]
+
     @staticmethod
     def _period_for_range(connection: psycopg.Connection, date_to: date | None) -> int:
         """Период из справочника, который покрывает конец диапазона (самый короткий). Иначе — последний."""

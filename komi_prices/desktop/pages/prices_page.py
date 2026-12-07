@@ -64,8 +64,7 @@ class PricesPage(BasePage):
         price = next((p for p in DB['prices'] if p['id'] == pid), None) if pid else None
         products = [(p['id'], p['name']) for p in DB['products'] if p['active'] or (price and p['id'] == price['product'])]
         stores = [(s['id'], s['name']) for s in DB['stores'] if s['active'] or (price and s['id'] == price['store'])]
-        periods = [(p['id'], p['name']) for p in DB['periods']]
-        dlg = PriceDialog(self.win, price, products=products, stores=stores, periods=periods)
+        dlg = PriceDialog(self.win, price, products=products, stores=stores)
 
         def save():
             values = dlg.data()

@@ -2,6 +2,9 @@
 
 Списки для выпадающих полей передаются в окно параметрами: диалоги не обращаются к данным сами.
 """
+from datetime import datetime
+from zoneinfo import ZoneInfo
+
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
     QCheckBox, QComboBox, QDateEdit, QDialog, QDialogButtonBox, QFormLayout, QLabel, QLineEdit,
@@ -140,13 +143,14 @@ class StoreDialog(QDialog):
 
 
 class PriceDialog(QDialog):
-    def __init__(self, parent, price=None, products=(), stores=(), periods=()):
-        """products, stores, periods — списки (id, название) для выпадающих полей."""
+    def __init__(self, parent, price=None, products=(), stores=()):
+        """products, stores — списки (id, название) для выпадающих полей. Период выбирается по дате."""
         super().__init__(parent)
         self.setWindowTitle('Изменение цены' if price else 'Новое наблюдение цены')
         self.setMinimumWidth(560)
+        today = datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
         p = price or {'product': products[0][0], 'store': stores[0][0],
-                      'period': periods[0][0], 'price': '', 'promo': False, 'date': '2026-10-30 12:00:00'}
+                      'price': '', 'promo': False, 'date': f'{today} 12:00:00'}
         form = QFormLayout()
         self.product = QComboBox()
         for pid, name in products:
@@ -156,10 +160,6 @@ class PriceDialog(QDialog):
         for sid, name in stores:
             self.store.addItem(name, sid)
         self.store.setCurrentIndex(self.store.findData(p['store']))
-        self.period = QComboBox()
-        for pid, name in periods:
-            self.period.addItem(name, pid)
-        self.period.setCurrentIndex(self.period.findData(p['period']))
         self.price = QLineEdit('' if p['price'] == '' else f"{p['price']:.2f}")
         self.price.textChanged.connect(self.validate)
         self.price_h = QLabel()
@@ -170,7 +170,6 @@ class PriceDialog(QDialog):
         self.promo.setChecked(p['promo'])
         form.addRow('Товар *', self.product)
         form.addRow('Магазин *', self.store)
-        form.addRow('Период *', self.period)
         form.addRow('Цена, ₽ *', self.price)
         form.addRow('', self.price_h)
         form.addRow('Дата наблюдения *', self.date)
@@ -203,7 +202,7 @@ class PriceDialog(QDialog):
 
     def data(self):
         return {'product': self.product.currentData(), 'store': self.store.currentData(),
-                'period': self.period.currentData(), 'price': float(self.price.text().replace(',', '.')),
+                'price': float(self.price.text().replace(',', '.')),
                 'promo': self.promo.isChecked(), 'date': self.date.date().toString('yyyy-MM-dd') + ' 12:00:00'}
 
 

@@ -189,7 +189,7 @@ class Gateway:
         payload = {
             "product_id": values["product"],
             "store_id": values["store"],
-            "period_id": values["period"],
+            "period_id": values.get("period"),
             "source_id": self.manual_source_id(),
             "price_value": f"{values['price']:.2f}",
             "is_promotional": values["promo"],
