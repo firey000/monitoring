@@ -477,11 +477,17 @@ class Repository:
     ) -> tuple[int, int]:
         """Добавляет магазины из CSV. Дубликаты (район, название, адрес без учёта регистра) пропускаются."""
         with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO data_source (name, source_type, base_url)
+                VALUES (%s, 'manual', NULL)
+                ON CONFLICT (name) DO NOTHING
+                """,
+                (source_name,),
+            )
             source = connection.execute(
                 "SELECT source_id FROM data_source WHERE name = %s", (source_name,)
             ).fetchone()
-            if source is None:
-                raise ValueError(f"В справочнике нет источника «{source_name}».")
             inserted = 0
             for row in rows:
                 result = connection.execute(
