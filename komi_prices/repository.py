@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import calendar
 import json
-from datetime import date
+from datetime import date, datetime, timedelta
+from zoneinfo import ZoneInfo
 from pathlib import Path
 from typing import Any
 
@@ -40,6 +42,67 @@ def _write_audit(
             else None,
         ),
     )
+
+
+MONTH_NAMES = (
+    "Январь", "Февраль", "Март", "Апрель", "Май", "Июнь",
+    "Июль", "Август", "Сентябрь", "Октябрь", "Ноябрь", "Декабрь",
+)
+PERIOD_MONTHS_BACK = 12
+PERIOD_MONTHS_AHEAD = 2
+
+
+def _default_periods(today: date) -> list[tuple[str, date, date, str]]:
+    """Месяцы и недели (с понедельника) от PERIOD_MONTHS_BACK назад до PERIOD_MONTHS_AHEAD вперёд."""
+    base = today.year * 12 + (today.month - 1)
+    first_month = base - PERIOD_MONTHS_BACK
+    last_month = base + PERIOD_MONTHS_AHEAD
+    periods: list[tuple[str, date, date, str]] = []
+    for index in range(first_month, last_month + 1):
+        year, month = divmod(index, 12)
+        month += 1
+        last_day = calendar.monthrange(year, month)[1]
+        periods.append(
+            ("month", date(year, month, 1), date(year, month, last_day),
+             f"{MONTH_NAMES[month - 1]} {year}")
+        )
+    first_year, first_zero_month = divmod(first_month, 12)
+    horizon_start = date(first_year, first_zero_month + 1, 1)
+    year, month = divmod(last_month, 12)
+    horizon_end = date(year, month + 1, calendar.monthrange(year, month + 1)[1])
+    monday = horizon_start - timedelta(days=horizon_start.weekday())
+    while monday <= horizon_end:
+        sunday = monday + timedelta(days=6)
+        periods.append(("week", monday, sunday, f"Неделя {monday:%d.%m}–{sunday:%d.%m.%Y}"))
+        monday += timedelta(days=7)
+    return periods
+
+
+def _ensure_default_periods(connection: psycopg.Connection, today: date) -> None:
+    """Добавляет недостающие периоды. Недели, которые пересекаются с уже заведёнными, не создаются."""
+    existing_weeks = [
+        (row["date_from"], row["date_to"])
+        for row in connection.execute(
+            "SELECT date_from, date_to FROM period WHERE period_type = 'week'"
+        ).fetchall()
+    ]
+    rows = []
+    for period_type, date_from, date_to, label in _default_periods(today):
+        if period_type == "week" and any(
+            date_from <= old_to and date_to >= old_from for old_from, old_to in existing_weeks
+        ):
+            continue
+        rows.append((period_type, date_from, date_to, label))
+    if rows:
+        with connection.cursor() as cursor:
+            cursor.executemany(
+                """
+                INSERT INTO period (period_type, date_from, date_to, label)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                """,
+                rows,
+            )
 
 
 class Repository:
@@ -385,6 +448,8 @@ class Repository:
 
     def periods(self) -> list[dict[str, Any]]:
         with self.database.transaction() as connection:
+            today = datetime.now(ZoneInfo("Europe/Moscow")).date()
+            _ensure_default_periods(connection, today)
             return connection.execute(
                 """
                 SELECT period_id, period_type, date_from, date_to, label
