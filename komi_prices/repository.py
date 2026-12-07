@@ -439,6 +439,39 @@ class Repository:
             ).fetchone()
             return int(row["source_id"])
 
+    def import_external_stores(
+        self, user_id: int, source_name: str, base_url: str, rows: list[dict[str, Any]]
+    ) -> tuple[int, int]:
+        """Вставляет магазины внешнего источника. Уже известные (тот же external_id) пропускаются.
+
+        Возвращает (добавлено, пропущено). Один вызов — одна запись аудита (на город).
+        """
+        source_id = self.ensure_external_source(source_name, base_url)
+        inserted = 0
+        with self.database.transaction() as connection:
+            for row in rows:
+                result = connection.execute(
+                    """
+                    INSERT INTO store
+                        (district_id, source_id, name, address, latitude, longitude, external_id)
+                    VALUES (%s, %s, %s, %s, %s, %s, %s)
+                    ON CONFLICT (source_id, external_id) DO NOTHING
+                    RETURNING store_id
+                    """,
+                    (
+                        row["district_id"], source_id, row["name"], row["address"],
+                        row["latitude"], row["longitude"], row["external_id"],
+                    ),
+                ).fetchone()
+                if result is not None:
+                    inserted += 1
+            skipped = len(rows) - inserted
+            _write_audit(
+                connection, user_id, "store", None, "insert",
+                new_data={"source": source_name, "added": inserted, "skipped": skipped},
+            )
+        return inserted, skipped
+
     def set_user_role(self, actor_id: int, target_id: int, role_name: str) -> None:
         """Заменяет единственную роль пользователя. Последнего администратора понизить нельзя."""
         allowed = ("administrator", "operator", "analyst", "viewer")

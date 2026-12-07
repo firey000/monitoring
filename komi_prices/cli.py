@@ -173,6 +173,28 @@ def reset_password(login: str) -> None:
     print(f"Пароль пользователя «{login}» обновлён.")
 
 
+def import_geo_stores(login: str) -> None:
+    from .config import geoapify_api_key
+    from .geo_import import GeoImportError, import_geoapify_stores
+    from .repository import Repository
+
+    database = Database(database_url())
+    database.verify_schema()
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT user_id FROM user_account WHERE login = %s AND is_active", (login,)
+        ).fetchone()
+    if row is None:
+        raise SystemExit(f"Активный пользователь «{login}» не найден.")
+    try:
+        report = import_geoapify_stores(Repository(database), geoapify_api_key(), row["user_id"])
+    except GeoImportError as error:
+        raise SystemExit(str(error))
+    for item in report["cities"]:
+        print(f"{item['city']}: добавлено {item['added']}, уже были {item['skipped']} ({item['status']})")
+    print(f"Итого: добавлено {report['added']}, пропущено как дубликаты {report['skipped']}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m komi_prices.cli",
@@ -190,6 +212,11 @@ def main() -> None:
         default="viewer",
         help="роль новой учётной записи (по умолчанию viewer)",
     )
+    geo = commands.add_parser(
+        "import-geo-stores",
+        help="загрузить магазины из Geoapify Places в справочник (нужен GEOAPIFY_API_KEY)",
+    )
+    geo.add_argument("login", help="логин администратора, от имени которого пишется аудит")
     reset = commands.add_parser("reset-password", help="сменить пароль")
     reset.add_argument("login", help="логин существующего пользователя")
     args = parser.parse_args()
@@ -202,6 +229,8 @@ def main() -> None:
         create_user(args.role)
     elif args.command == "reset-password":
         reset_password(args.login)
+    elif args.command == "import-geo-stores":
+        import_geo_stores(args.login)
 
 
 if __name__ == "__main__":

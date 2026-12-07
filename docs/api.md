@@ -103,6 +103,11 @@ The interactive OpenAPI page is available at `/api/v1/docs`.
   never changed. If DaData is unavailable, the store is saved without
   coordinates.
 
+`import_geoapify_stores` (rpc, administrator only) loads shops from Geoapify Places
+for Syktyvkar, Ukhta and Vorkuta into the store catalogue. It skips shops already
+loaded (same source and external ID). The same load runs from the CLI:
+`python -m komi_prices.cli import-geo-stores <admin login>`.
+
 Search results (`search_stores`) include `provider` (`nominatim` or
 `geoapify`) and `source_id`. A store picked from the results is saved with the
 source of the service that found it.

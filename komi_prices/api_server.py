@@ -35,6 +35,7 @@ from .config import (
     nominatim_url,
 )
 from .database import Database
+from .geo_import import GeoImportError, import_geoapify_stores
 from .external_api import (
     DaDataAddressService,
     StoreSearchError,
@@ -303,6 +304,14 @@ def _dispatch_rpc(
     if operation == "ensure_search_source":
         _require_roles(user, "administrator")
         return repository.ensure_search_source()
+    if operation == "import_geoapify_stores":
+        _require_roles(user, "administrator")
+        try:
+            return import_geoapify_stores(repository, geoapify_api_key(), user.user_id)
+        except GeoImportError as error:
+            raise HTTPException(status_code=409, detail=str(error)) from None
+        except StoreSearchError as error:
+            raise HTTPException(status_code=502, detail=str(error)) from None
     if operation == "search_stores":
         query = args.get("query")
         if not isinstance(query, str):

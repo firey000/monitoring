@@ -261,13 +261,17 @@ class GeoapifyPlacesService:
         )
         return items
 
-    def _request(self, latitude: float, longitude: float) -> object:
+    def fetch_city_places(self, latitude: float, longitude: float) -> tuple[dict[str, str | float | None], ...]:
+        """Все места категорий в радиусе вокруг точки, без кеша (для пакетной загрузки)."""
+        return normalize_geoapify_response(self._request(latitude, longitude, limit=500))
+
+    def _request(self, latitude: float, longitude: float, limit: int = GEOAPIFY_LIMIT) -> object:
         parameters = urlencode(
             {
                 "categories": GEOAPIFY_CATEGORIES,
                 "filter": f"circle:{longitude},{latitude},{GEOAPIFY_RADIUS_METERS}",
                 "bias": f"proximity:{longitude},{latitude}",
-                "limit": GEOAPIFY_LIMIT,
+                "limit": limit,
                 "apiKey": self.api_key,
             }
         )
