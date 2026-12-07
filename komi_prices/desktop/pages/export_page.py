@@ -11,8 +11,8 @@ from pathlib import Path
 from PySide6.QtWidgets import QFileDialog
 
 from ...api_client import ApiClientError
-from ..data import DB
-from .base import BasePage, fill_combo
+from ..period_range import PeriodRange, replace_widget
+from .base import BasePage
 
 ENTITIES = {
     'Наблюдения цен': ('prices', 'prices.csv'),
@@ -26,6 +26,8 @@ class ExportPage(BasePage):
     ui_file = 'export_page.ui'
 
     def setup(self):
+        self.period = PeriodRange('Все периоды')
+        replace_widget(self.w('periodCombo'), self.period)
         self.w('exportButton').clicked.connect(lambda *_: self.do_export())
 
     def refresh(self):
@@ -40,7 +42,6 @@ class ExportPage(BasePage):
         index = ent.findText(current)
         ent.setCurrentIndex(max(index, 0))
         ent.blockSignals(False)
-        fill_combo(self.w('periodCombo'), [(p['name'], p['id']) for p in DB['periods']])
         sep = self.w('separatorCombo')
         if sep.count() == 0:
             sep.addItems([';', ','])
@@ -65,15 +66,17 @@ class ExportPage(BasePage):
 
     def _export_prices(self, gw, target: Path) -> int:
         """Скачивает серверную выгрузку во временный файл, затем применяет период и разделитель."""
-        period_id = self.w('periodCombo').currentData()
+        date_from, date_to = self.period.range()
         separator = self.w('separatorCombo').currentText() or ';'
         with tempfile.TemporaryDirectory() as tmp:
             source = Path(tmp) / 'prices.csv'
             gw.export_prices(source)
             with source.open(encoding='utf-8-sig', newline='') as stream:
                 rows = list(csv.DictReader(stream, delimiter=';'))
-            if period_id is not None:
-                rows = [r for r in rows if r['period_id'] == str(period_id)]
+            if date_from or date_to:
+                rows = [r for r in rows
+                        if (date_from is None or r['observed_at'][:10] >= date_from.isoformat())
+                        and (date_to is None or r['observed_at'][:10] <= date_to.isoformat())]
             with target.open('w', encoding='utf-8-sig', newline='') as stream:
                 writer = csv.DictWriter(stream, fieldnames=list(rows[0].keys()) if rows else
                                         ['price_id', 'product_id', 'store_id', 'period_id', 'source_id',

@@ -1,4 +1,5 @@
-"""Сравнение цен: параметры, минимум/максимум/среднее, таблица магазинов и сохранение отчёта.
+"""Сравнение цен: товар, период (быстрый выбор или даты «От» и «До»), район, минимум/максимум/среднее,
+таблица магазинов и сохранение отчёта.
 
 Расчёт выполняет сервер (rpc comparisons). Результат хранится в win.cmp, поэтому при возврате
 на страницу сравнение остаётся на экране. Из раздела «Отчёты» параметры передаются в win.cmp_params.
@@ -11,6 +12,7 @@ from PySide6.QtWidgets import QFileDialog
 from ...api_client import ApiClientError
 from ..data import DB
 from ..dialogs import ReportDialog
+from ..period_range import PeriodRange, replace_widget
 from .base import BasePage, fill_combo, fill_table
 
 
@@ -18,10 +20,18 @@ def _district_id(name):
     return next((d['id'] for d in DB['districts'] if d['name'] == name), None)
 
 
+def _range_text(c):
+    if c['from'] is None and c['to'] is None:
+        return 'Все периоды'
+    return f"{c['from']:%d.%m.%Y} – {c['to']:%d.%m.%Y}"
+
+
 class ComparePage(BasePage):
     ui_file = 'compare_page.ui'
 
     def setup(self):
+        self.period = PeriodRange('Все периоды')
+        replace_widget(self.w('periodCombo'), self.period)
         self.w('compareButton').clicked.connect(lambda *_: self.run())
         self.w('saveReportButton').clicked.connect(lambda *_: self.save_report_dialog())
         self.w('exportCsvButton').clicked.connect(lambda *_: self.export_csv())
@@ -29,7 +39,6 @@ class ComparePage(BasePage):
     def _fill(self):
         fill_combo(self.w('productCombo'),
                    [(p['name'], p['id']) for p in DB['products'] if p['active']])
-        fill_combo(self.w('periodCombo'), [(p['name'], p['id']) for p in DB['periods']])
         fill_combo(self.w('districtCombo'), [(d['name'], d['name']) for d in DB['districts']],
                    all_label='Все районы')
 
@@ -38,29 +47,35 @@ class ComparePage(BasePage):
         params = self.win.cmp_params
         if params:
             self.win.cmp_params = None
-            self._select(params['prod'], params['per'], params['dist'])
+            self._select(params['prod'], params['dist'])
+            self.period.set_range(params.get('from'), params.get('to'))
             self.run()
             return
         c = self.win.cmp
         if c:
-            self._select(c['prod'], c['per'], c['dist'])
+            self._select(c['prod'], c['dist'])
+            self.period.set_range(c['from'], c['to'])
         self._show(c)
 
-    def _select(self, prod, per, dist):
-        for combo, value in (('productCombo', prod), ('periodCombo', per), ('districtCombo', dist or None)):
+    def _select(self, prod, dist):
+        for combo, value in (('productCombo', prod), ('districtCombo', dist or None)):
             index = self.w(combo).findData(value)
             if index >= 0:
                 self.w(combo).setCurrentIndex(index)
 
     def run(self):
         prod = self.w('productCombo').currentData()
-        per = self.w('periodCombo').currentData()
         dist = self.w('districtCombo').currentData() or ''
-        if not prod or not per:
-            self.win.toast('Выберите товар и период', 'err')
+        date_from, date_to = self.period.range()
+        if not prod:
+            self.win.toast('Выберите товар', 'err')
+            return
+        if date_from and date_to and date_from > date_to:
+            self.win.toast('Дата «От» позже даты «До»', 'err')
             return
         try:
-            rows = self.win.gw.comparisons(per, prod, _district_id(dist) if dist else None)
+            rows = self.win.gw.comparisons(prod, _district_id(dist) if dist else None,
+                                           date_from, date_to)
         except ApiClientError as error:
             self.win.toast(str(error), 'err')
             return
@@ -70,7 +85,7 @@ class ComparePage(BasePage):
             self.win.toast('Данных не найдено', 'err')
             return
         self.win.cmp = {
-            'prod': prod, 'per': per, 'dist': dist, 'rows': rows,
+            'prod': prod, 'from': date_from, 'to': date_to, 'dist': dist, 'rows': rows,
             'min': min(r['min'] for r in rows), 'max': max(r['max'] for r in rows),
             'avg': sum(r['avg'] for r in rows) / len(rows), 'n': sum(r['n'] for r in rows),
         }
@@ -93,7 +108,7 @@ class ComparePage(BasePage):
         self.w('kpiCountValue').setText(str(c['n']))
         fill_table(self.w('resultsTable'),
                    [[r['store'], r['district'], f"{r['avg']:.2f} ₽"] for r in c['rows']])
-        self.w('infoLabel').setText(f"Товар: {c['rows'][0]['product_name']} · {c['rows'][0]['period_name']}")
+        self.w('infoLabel').setText(f"Товар: {c['rows'][0]['product_name']} · {_range_text(c)}")
 
     def export_csv(self):
         c = self.win.cmp
@@ -116,13 +131,14 @@ class ComparePage(BasePage):
             self.win.toast('Сначала выполните сравнение', 'err')
             return
         pn = c['rows'][0]['product_name']
-        pd = c['rows'][0]['period_name']
-        dlg = ReportDialog(self.win, f'{pn}: {pd}')
+        dlg = ReportDialog(self.win, f'{pn}: {_range_text(c)}')
         gw = self.win.gw
 
         def save():
             name = dlg.name.text().strip() or 'Без названия'
-            if self.win.act(lambda: gw.save_report(name, c['per'], c['prod'], _district_id(c['dist']) if c['dist'] else None),
+            if self.win.act(lambda: gw.save_report(name, c['prod'],
+                                                   _district_id(c['dist']) if c['dist'] else None,
+                                                   c['from'], c['to']),
                             'Отчёт сохранён'):
                 self.win.go('reports')
         return self.open_dialog(dlg, save)

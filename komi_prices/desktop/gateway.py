@@ -56,6 +56,13 @@ def _float(value: Any) -> float | None:
         return None
 
 
+
+def _iso(value):
+    """Дата или строка даты -> 'YYYY-MM-DD' или None (для аргументов API)."""
+    if value in (None, ""):
+        return None
+    return value.isoformat() if hasattr(value, "isoformat") else str(value)[:10]
+
 class Gateway:
     def __init__(self, client: ApiClient, user_id: int, login: str, roles: frozenset[str]):
         self.client = client
@@ -190,8 +197,10 @@ class Gateway:
         }
         return int(self.repo.save_price(self.user_id, payload, price_id))
 
-    def comparisons(self, period_id: int | None, product_id: int | None, district_id: int | None) -> list[dict[str, Any]]:
-        rows = self.repo.comparisons(period_id=period_id, product_id=product_id, district_id=district_id)
+    def comparisons(self, product_id: int | None, district_id: int | None,
+                    date_from=None, date_to=None) -> list[dict[str, Any]]:
+        rows = self.repo.comparisons(product_id=product_id, district_id=district_id,
+                                     date_from=_iso(date_from), date_to=_iso(date_to))
         return [
             {
                 "store": _text(row["store_name"]),
@@ -201,13 +210,14 @@ class Gateway:
                 "avg": float(row["avg_price"]),
                 "n": int(row["observation_count"]),
                 "product_name": _text(row["product_name"]),
-                "period_name": _text(row["period_label"]),
             }
             for row in rows
         ]
 
-    def save_report(self, name: str, period_id: int, product_id: int | None, district_id: int | None) -> int:
-        return int(self.repo.save_report(self.user_id, period_id, name, product_id, district_id))
+    def save_report(self, name: str, product_id: int | None, district_id: int | None,
+                    date_from=None, date_to=None) -> int:
+        return int(self.repo.save_report(self.user_id, None, name, product_id, district_id,
+                                         _iso(date_from), _iso(date_to)))
 
     def reports(self) -> list[dict[str, Any]]:
         return [
@@ -220,6 +230,8 @@ class Gateway:
                 "period_id": row["period_id"],
                 "product_id": row["product_id"],
                 "district_id": row["district_id"],
+                "date_from": _iso(row.get("date_from")),
+                "date_to": _iso(row.get("date_to")),
             }
             for row in self.repo.reports(self.user_id)
         ]

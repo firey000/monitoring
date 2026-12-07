@@ -335,15 +335,20 @@ class RemoteRepository:
         return self.client.rpc("delete_price", {"price_id": price_id})
 
     def comparisons(
-        self, period_id: int | None, product_id: int | None, district_id: int | None
+        self,
+        product_id: int | None,
+        district_id: int | None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ):
         return _decode_rows(
             self.client.rpc(
                 "comparisons",
                 {
-                    "period_id": period_id,
                     "product_id": product_id,
                     "district_id": district_id,
+                    "date_from": date_from,
+                    "date_to": date_to,
                 },
             )
         )
@@ -351,10 +356,12 @@ class RemoteRepository:
     def save_report(
         self,
         user_id: int,
-        period_id: int,
+        period_id: int | None,
         name: str,
         product_id: int | None,
         district_id: int | None,
+        date_from: str | None = None,
+        date_to: str | None = None,
     ):
         return self.client.rpc(
             "save_report",
@@ -363,6 +370,8 @@ class RemoteRepository:
                 "name": name,
                 "product_id": product_id,
                 "district_id": district_id,
+                "date_from": date_from,
+                "date_to": date_to,
             },
         )
 

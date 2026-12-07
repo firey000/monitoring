@@ -372,21 +372,32 @@ def _dispatch_rpc(
         _require_roles(user, "administrator")
         return repository.delete_price(user.user_id, _as_id(args, "price_id"))
     if operation == "comparisons":
+        date_from = _as_date(args, "date_from")
+        date_to = _as_date(args, "date_to")
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(status_code=422, detail="Дата «От» позже даты «До».")
         return repository.comparisons(
-            _as_id(args, "period_id", optional=True),
             _as_id(args, "product_id", optional=True),
             _as_id(args, "district_id", optional=True),
+            date_from,
+            date_to,
         )
     if operation == "save_report":
         name = args.get("name")
         if not isinstance(name, str) or not 2 <= len(name.strip()) <= 200:
             raise HTTPException(status_code=422, detail="Название отчёта должно содержать от 2 до 200 символов.")
+        date_from = _as_date(args, "date_from")
+        date_to = _as_date(args, "date_to")
+        if date_from and date_to and date_from > date_to:
+            raise HTTPException(status_code=422, detail="Дата «От» позже даты «До».")
         return repository.save_report(
             user.user_id,
-            _as_id(args, "period_id"),
+            _as_id(args, "period_id", optional=True),
             name.strip(),
             _as_id(args, "product_id", optional=True),
             _as_id(args, "district_id", optional=True),
+            date_from,
+            date_to,
         )
     if operation == "reports":
         return repository.reports(user.user_id)

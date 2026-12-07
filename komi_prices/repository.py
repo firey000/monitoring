@@ -854,13 +854,21 @@ class Repository:
             )
 
     def comparisons(
-        self, period_id: int | None, product_id: int | None, district_id: int | None
+        self,
+        product_id: int | None,
+        district_id: int | None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> list[dict[str, Any]]:
+        """Минимум, максимум и среднее по магазинам за диапазон дат наблюдений (включительно)."""
         filters: list[str] = []
         parameters: list[Any] = []
-        if period_id:
-            filters.append("observation.period_id = %s")
-            parameters.append(period_id)
+        if date_from:
+            filters.append("observation.observed_at::date >= %s")
+            parameters.append(date_from)
+        if date_to:
+            filters.append("observation.observed_at::date <= %s")
+            parameters.append(date_to)
         if product_id:
             filters.append("observation.product_id = %s")
             parameters.append(product_id)
@@ -875,7 +883,6 @@ class Repository:
                 store.store_id,
                 store.name AS store_name,
                 district.name AS district_name,
-                period.label AS period_label,
                 MIN(observation.price_value) AS min_price,
                 MAX(observation.price_value) AS max_price,
                 AVG(observation.price_value) AS avg_price,
@@ -884,10 +891,9 @@ class Repository:
             JOIN product ON product.product_id = observation.product_id
             JOIN store ON store.store_id = observation.store_id
             JOIN district ON district.district_id = store.district_id
-            JOIN period ON period.period_id = observation.period_id
             {where}
             GROUP BY product.product_id, product.name, store.store_id,
-                     store.name, district.name, period.label
+                     store.name, district.name
             ORDER BY avg_price ASC, product.name, store.name
         """
         with self.database.transaction() as connection:
@@ -896,16 +902,22 @@ class Repository:
     def save_report(
         self,
         user_id: int,
-        period_id: int,
+        period_id: int | None,
         name: str,
         product_id: int | None,
         district_id: int | None,
+        date_from: date | None = None,
+        date_to: date | None = None,
     ) -> int:
         parameters = {
             "product_id": product_id,
             "district_id": district_id,
+            "date_from": date_from.isoformat() if date_from else None,
+            "date_to": date_to.isoformat() if date_to else None,
         }
         with self.database.transaction() as connection:
+            if period_id is None:
+                period_id = self._period_for_range(connection, date_to)
             row = connection.execute(
                 """
                 INSERT INTO report
@@ -929,13 +941,39 @@ class Repository:
             )
         return row["report_id"]
 
+    @staticmethod
+    def _period_for_range(connection: psycopg.Connection, date_to: date | None) -> int:
+        """Период из справочника, который покрывает конец диапазона (самый короткий). Иначе — последний."""
+        if date_to is not None:
+            row = connection.execute(
+                """
+                SELECT period_id FROM period
+                WHERE date_from <= %s AND date_to >= %s
+                ORDER BY (date_to - date_from), period_id
+                LIMIT 1
+                """,
+                (date_to, date_to),
+            ).fetchone()
+            if row is not None:
+                return row["period_id"]
+        row = connection.execute(
+            "SELECT period_id FROM period ORDER BY date_from DESC, period_id DESC LIMIT 1"
+        ).fetchone()
+        if row is None:
+            raise ValueError("В справочнике нет ни одного периода.")
+        return row["period_id"]
+
     def reports(self, user_id: int) -> list[dict[str, Any]]:
         with self.database.transaction() as connection:
             return connection.execute(
                 """
                 SELECT report.report_id, report.name, report.report_type,
-                       report.created_at, report.period_id, report.product_id,
-                       report.district_id, period.label AS period_label
+                       report.created_at, report.period_id,
+                       (report.parameters->>'product_id')::bigint AS product_id,
+                       (report.parameters->>'district_id')::bigint AS district_id,
+                       period.label AS period_label,
+                       report.parameters->>'date_from' AS date_from,
+                       report.parameters->>'date_to' AS date_to
                 FROM report
                 JOIN period ON period.period_id = report.period_id
                 WHERE report.user_id = %s
