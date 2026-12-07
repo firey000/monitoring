@@ -580,6 +580,29 @@ class Repository:
             )
         return inserted, skipped
 
+    def import_products(self, user_id: int, rows: list[dict[str, Any]]) -> tuple[int, int]:
+        """Добавляет товары. Пара «название + единица» (или код Росстата) уже есть — строка пропускается."""
+        inserted = 0
+        with self.database.transaction() as connection:
+            for row in rows:
+                result = connection.execute(
+                    """
+                    INSERT INTO product (name, category, unit, rosstat_code)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT DO NOTHING
+                    RETURNING product_id
+                    """,
+                    (row["name"], row["category"], row["unit"], row["rosstat_code"]),
+                ).fetchone()
+                if result is not None:
+                    inserted += 1
+            skipped = len(rows) - inserted
+            _write_audit(
+                connection, user_id, "product", None, "insert",
+                new_data={"added": inserted, "skipped": skipped, "file": "csv"},
+            )
+        return inserted, skipped
+
     def set_user_role(self, actor_id: int, target_id: int, role_name: str) -> None:
         """Заменяет единственную роль пользователя. Последнего администратора понизить нельзя."""
         allowed = ("administrator", "operator", "analyst", "viewer")
