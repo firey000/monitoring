@@ -195,6 +195,27 @@ def import_geo_stores(login: str) -> None:
     print(f"Итого: добавлено {report['added']}, пропущено как дубликаты {report['skipped']}.")
 
 
+def import_stores_csv(login: str, path: str) -> None:
+    from .repository import Repository
+    from .store_csv import import_store_csv
+
+    database = Database(database_url())
+    database.verify_schema()
+    with database.transaction() as connection:
+        row = connection.execute(
+            "SELECT user_id FROM user_account WHERE login = %s AND is_active", (login,)
+        ).fetchone()
+    if row is None:
+        raise SystemExit(f"Активный пользователь «{login}» не найден.")
+    try:
+        report = import_store_csv(Repository(database), row["user_id"], path)
+    except FileNotFoundError:
+        raise SystemExit(f"Файл «{path}» не найден.")
+    for error in report["errors"]:
+        print("Ошибка:", error)
+    print(f"Добавлено: {report['added']}, пропущено как дубликаты: {report['skipped']}.")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(
         prog="python -m komi_prices.cli",
@@ -217,6 +238,11 @@ def main() -> None:
         help="загрузить магазины из Geoapify Places в справочник (нужен GEOAPIFY_API_KEY)",
     )
     geo.add_argument("login", help="логин администратора, от имени которого пишется аудит")
+    csv_stores = commands.add_parser(
+        "import-stores-csv", help="загрузить магазины из CSV (разделитель «;», UTF-8)"
+    )
+    csv_stores.add_argument("login", help="логин администратора")
+    csv_stores.add_argument("path", help="путь к CSV-файлу")
     reset = commands.add_parser("reset-password", help="сменить пароль")
     reset.add_argument("login", help="логин существующего пользователя")
     args = parser.parse_args()
@@ -229,6 +255,8 @@ def main() -> None:
         create_user(args.role)
     elif args.command == "reset-password":
         reset_password(args.login)
+    elif args.command == "import-stores-csv":
+        import_stores_csv(args.login, args.path)
     elif args.command == "import-geo-stores":
         import_geo_stores(args.login)
 

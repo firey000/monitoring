@@ -96,6 +96,15 @@ Git. Не открывайте порт PostgreSQL в интернет.
 python -m komi_prices.cli import-geo-stores admin
 ```
 
+Загрузка магазинов из CSV (разделитель `;`, кодировка UTF-8, шаблон — `data/stores_template.csv`):
+
+```text
+python -m komi_prices.cli import-stores-csv admin путь/к/магазины.csv
+```
+
+Колонки: `district;name;address;latitude;longitude`. Район — название из справочника
+(Сыктывкар, Ухта, Воркута, Печора). Координаты можно оставить пустыми. Дубликаты пропускаются.
+
 Данные карты и поиска © участники OpenStreetMap, лицензия ODbL. Атрибуция
 выводится на карте и должна сохраняться в отчётах и презентациях.
 

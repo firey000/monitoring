@@ -108,6 +108,10 @@ for Syktyvkar, Ukhta and Vorkuta into the store catalogue. It skips shops alread
 loaded (same source and external ID). The same load runs from the CLI:
 `python -m komi_prices.cli import-geo-stores <admin login>`.
 
+Stores can also be loaded from a CSV file (`;`-separated, UTF-8, columns
+`district;name;address;latitude;longitude`) with `python -m komi_prices.cli import-stores-csv
+<admin login> <file>`. Duplicates (same district, name and address) are skipped.
+
 Search results (`search_stores`) include `provider` (`nominatim` or
 `geoapify`) and `source_id`. A store picked from the results is saved with the
 source of the service that found it.

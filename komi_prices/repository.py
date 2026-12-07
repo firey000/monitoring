@@ -472,6 +472,43 @@ class Repository:
             )
         return inserted, skipped
 
+    def import_manual_stores(
+        self, user_id: int, source_name: str, rows: list[dict[str, Any]]
+    ) -> tuple[int, int]:
+        """Добавляет магазины из CSV. Дубликаты (район, название, адрес без учёта регистра) пропускаются."""
+        with self.database.transaction() as connection:
+            source = connection.execute(
+                "SELECT source_id FROM data_source WHERE name = %s", (source_name,)
+            ).fetchone()
+            if source is None:
+                raise ValueError(f"В справочнике нет источника «{source_name}».")
+            inserted = 0
+            for row in rows:
+                result = connection.execute(
+                    """
+                    INSERT INTO store (district_id, source_id, name, address, latitude, longitude)
+                    SELECT %s, %s, %s, %s, %s, %s
+                    WHERE NOT EXISTS (
+                        SELECT 1 FROM store
+                        WHERE district_id = %s AND lower(name) = lower(%s) AND lower(address) = lower(%s)
+                    )
+                    RETURNING store_id
+                    """,
+                    (
+                        row["district_id"], source["source_id"], row["name"], row["address"],
+                        row["latitude"], row["longitude"],
+                        row["district_id"], row["name"], row["address"],
+                    ),
+                ).fetchone()
+                if result is not None:
+                    inserted += 1
+            skipped = len(rows) - inserted
+            _write_audit(
+                connection, user_id, "store", None, "insert",
+                new_data={"source": source_name, "added": inserted, "skipped": skipped, "file": "csv"},
+            )
+        return inserted, skipped
+
     def set_user_role(self, actor_id: int, target_id: int, role_name: str) -> None:
         """Заменяет единственную роль пользователя. Последнего администратора понизить нельзя."""
         allowed = ("administrator", "operator", "analyst", "viewer")
