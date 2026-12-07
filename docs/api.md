@@ -29,7 +29,7 @@ Python API over public plain HTTP or open PostgreSQL to the internet.
 ```json
 {
   "login": "reader1",
-  "password": "at-least-12-characters",
+  "password": "at-least-8-characters",
   "full_name": "Reader One"
 }
 ```
@@ -66,19 +66,22 @@ Most application operations use `POST /rpc/{operation}` with a JSON object:
 
 Read operations include `dashboard`, `products`, `product_catalog`,
 `districts`, `stores`, `store_catalog`, `district_catalog`, `periods`, `sources`,
-`list_prices`, `price`, `comparisons`, `reports`, and `search_two_gis`.
+`list_prices`, `price`, `comparisons`, `reports`, and `search_stores`.
 
 Administrator-only operations include `save_product`, `set_product_active`,
 `save_store`, `set_store_active`, `update_store_coordinates`, `save_district`,
-`ensure_two_gis_source`, `delete_price`, `recent_audit`, `users`, and
-`set_user_active`. `save_price` and CSV import are available to administrators
+`ensure_search_source`, `set_user_role`, `delete_price`, `recent_audit`, `users`,
+and `set_user_active`. `search_stores` (rpc) is also restricted to administrators. `save_price` and CSV import are available to administrators
 and operators. `save_report` is available to any signed-in user and saves only
 to that user's account.
 
 CSV import uses `POST /imports` with the raw CSV body and headers
 `X-Source-ID` and `X-Upload-Filename-B64` (the UTF-8 file name encoded as
 URL-safe Base64); files are limited to 10 MB.
-`GET /exports/prices.csv` downloads a CSV for a signed-in user. The API returns
+`GET /exports/prices.csv` downloads observations for a signed-in user.
+`GET /exports/products.csv`, `stores.csv` and `audit.csv` return server-side
+CSV exports (`audit.csv` is administrator-only; any other name returns 404).
+All exports use `;` as the delimiter and a UTF-8 BOM. The API returns
 HTTP 401 for an absent or expired token, 403 for insufficient role permissions,
 409 for a database conflict, and 422 for invalid request data.
 
@@ -89,6 +92,9 @@ The interactive OpenAPI page is available at `/api/v1/docs`.
 - `DATABASE_URL`: PostgreSQL connection string. Used only by the API server and
   maintenance CLI.
 - `API_TOKEN_SECRET`: randomly generated secret, at least 32 characters.
-- `TWOGIS_API_KEY`: optional 2GIS Catalog API key. Never sent to desktop clients.
+- `NOMINATIM_CONTACT`: contact address sent in the User-Agent to OpenStreetMap
+  Nominatim. Store search requires it.
+- `NOMINATIM_URL`: optional Nominatim search URL (default public instance).
+  Never sent to desktop clients.
 - `API_HOST` and `API_PORT`: listener address and port. `API_HOST` is restricted
   to loopback; use a separate HTTPS reverse proxy for remote clients.
