@@ -213,6 +213,35 @@ DUPLICATE_DISTANCE_METERS = 50.0
 GEOAPIFY_BULK_TIMEOUT_SECONDS = 90
 
 
+def _is_complete_json(buffer: bytearray) -> bool:
+    try:
+        json.loads(buffer.decode("utf-8"))
+    except ValueError:
+        return False
+    return True
+
+
+def _read_json_body(response: object) -> bytes:
+    """Читает тело ответа по кускам и останавливается, как только JSON уже полный.
+
+    Некоторые сети не доставляют завершающий кусок chunked-ответа, и обычное чтение
+    висит до таймаута, хотя все данные уже пришли. Поэтому проверяем готовность JSON
+    после каждого куска.
+    """
+    buffer = bytearray()
+    while len(buffer) <= MAX_RESPONSE_BYTES:
+        try:
+            piece = response.read1(8192)
+        except TimeoutError:
+            break
+        if not piece:
+            break
+        buffer.extend(piece)
+        if piece.rstrip().endswith(b"}") and _is_complete_json(buffer):
+            break
+    return bytes(buffer[: MAX_RESPONSE_BYTES + 1])
+
+
 class GeoapifyPlacesService:
     def __init__(
         self,
@@ -289,7 +318,7 @@ class GeoapifyPlacesService:
         self.rate_limiter.wait()
         try:
             with urlopen(request, timeout=timeout) as response:
-                raw_body = response.read(MAX_RESPONSE_BYTES + 1)
+                raw_body = _read_json_body(response)
         except HTTPError as error:
             if error.code in (401, 403):
                 # Ключ в сообщении не показываем: ошибка должна быть безопасной для пользователя.
