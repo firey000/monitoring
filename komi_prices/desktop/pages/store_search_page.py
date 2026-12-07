@@ -1,0 +1,54 @@
+"""Поиск магазинов через API (OpenStreetMap Nominatim, только администратор).
+
+Переход: поиск → список магазинов → форма с предзаполненными полями (src = «OpenStreetMap Nominatim»).
+Запросы идут через сервер приложения, результаты кешируются на сервере на 24 часа.
+"""
+from ..data import DB
+from ...external_api import StoreSearchError
+from ...api_client import ApiClientError
+from .base import BasePage, actions, button, fill_table
+
+SEARCH_SOURCE = 'OpenStreetMap Nominatim'
+
+
+class StoreSearchPage(BasePage):
+    ui_file = 'store_search_page.ui'
+
+    def setup(self):
+        self.w('queryEdit').setText('Продукты')
+        self.w('searchButton').clicked.connect(lambda *_: self.search_run())
+        self.w('backButton').clicked.connect(lambda *_: self.win.go('stores'))
+
+    def refresh(self):
+        self._render()
+
+    def search_run(self):
+        q = self.w('queryEdit').text().strip()
+        if len(q) < 2:
+            self.win.toast('Введите минимум 2 символа', 'err')
+            return
+        try:
+            results = self.win.gw.search_stores(q, DB['districts'])
+        except (ApiClientError, StoreSearchError) as error:
+            self.win.toast(str(error), 'err')
+            return
+        self.win.search_results = results
+        self._render()
+        self.win.toast(f'Найдено: {len(results)}', 'info')
+
+    def _render(self):
+        results = self.win.search_results
+        rows = [[r['name'], r['addr'], f"{r['lat']}, {r['lon']}",
+                 actions(button('Выбрать', lambda i=i: self.pick(i), 'primary'))]
+                for i, r in enumerate(results)]
+        fill_table(self.w('resultsTable'), rows)
+        self.w('infoLabel').setText(f'Найдено: {len(results)}' if results else
+                                    'Введите запрос и нажмите «Найти»')
+
+    def pick(self, i):
+        r = self.win.search_results[i]
+        self.win.prefill = {'name': r['name'], 'addr': r['addr'], 'district': r['district'],
+                            'lat': r['lat'], 'lon': r['lon'], 'src': SEARCH_SOURCE,
+                            'external_id': r['external_id']}
+        self.win.go('stores')
+        self.win.pages['stores'].open_store_form(None)

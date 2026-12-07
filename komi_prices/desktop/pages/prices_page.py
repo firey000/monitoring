@@ -1,0 +1,72 @@
+"""История цен: фильтры по товару, району и периоду, поиск, ввод и изменение наблюдений.
+
+Ввод и изменение цен — только администратор и оператор. Запись в журнал аудита делает сервер.
+"""
+from ..data import DB
+from ..dialogs import PriceDialog
+from .base import BasePage, actions, button, fill_combo, filter_table, fill_table, muted, role_can_edit
+
+
+class PricesPage(BasePage):
+    ui_file = 'prices_page.ui'
+
+    def setup(self):
+        for name in ('productFilter', 'districtFilter', 'periodFilter'):
+            self.w(name).currentIndexChanged.connect(lambda _i: self.refresh())
+        self.w('searchEdit').textChanged.connect(lambda *_: self._apply_search())
+        self.w('addPriceButton').clicked.connect(lambda *_: self.open_price_form(None))
+
+    def refresh(self):
+        can_edit = role_can_edit(self.win.role)
+        self.w('addPriceButton').setVisible(can_edit)
+        fill_combo(self.w('productFilter'), [(p['name'], p['id']) for p in DB['products']],
+                   all_label='Все товары')
+        fill_combo(self.w('districtFilter'), [(d['name'], d['name']) for d in DB['districts']],
+                   all_label='Все районы')
+        fill_combo(self.w('periodFilter'), [(p['name'], p['id']) for p in DB['periods']],
+                   all_label='Все периоды')
+        pid = self.w('productFilter').currentData()
+        district = self.w('districtFilter').currentData()
+        per = self.w('periodFilter').currentData()
+        products = {p['id']: p for p in DB['products']}
+        stores = {s['id']: s for s in DB['stores']}
+        periods = {p['id']: p for p in DB['periods']}
+        rows, keys = [], []
+        for p in DB['prices']:
+            if pid is not None and p['product'] != pid:
+                continue
+            if per is not None and p['period'] != per:
+                continue
+            st = stores.get(p['store'])
+            if st is None or (district and st['district'] != district):
+                continue
+            pr = products.get(p['product'])
+            pd = periods.get(p['period'])
+            if pr is None or pd is None:
+                continue
+            cell = actions(button('Изменить', lambda x=p['id']: self.open_price_form(x), 'small')) \
+                if can_edit else muted('—')
+            rows.append([p['id'], pr['name'], st['name'], st['district'], pd['name'],
+                         f"{p['price']:.2f} ₽", 'акция' if p['promo'] else '', p['date'], cell])
+            keys.append(p['id'])
+        fill_table(self.w('table'), rows, keys)
+        self._apply_search()
+
+    def _apply_search(self):
+        filter_table(self.w('table'), self.w('searchEdit').text())
+
+    def open_price_form(self, pid):
+        price = next((p for p in DB['prices'] if p['id'] == pid), None) if pid else None
+        products = [(p['id'], p['name']) for p in DB['products'] if p['active'] or (price and p['id'] == price['product'])]
+        stores = [(s['id'], s['name']) for s in DB['stores'] if s['active'] or (price and s['id'] == price['store'])]
+        periods = [(p['id'], p['name']) for p in DB['periods']]
+        dlg = PriceDialog(self.win, price, products=products, stores=stores, periods=periods)
+
+        def save():
+            values = dlg.data()
+            gw = self.win.gw
+            if price:
+                self.win.act(lambda: gw.save_price(values, pid), 'Цена обновлена')
+            else:
+                self.win.act(lambda: gw.save_price(values), 'Цена сохранена. Запись в журнал аудита')
+        return self.open_dialog(dlg, save)
