@@ -210,6 +210,9 @@ KOMI_CITY_CENTERS: dict[str, tuple[float, float]] = {
 DUPLICATE_DISTANCE_METERS = 50.0
 
 
+GEOAPIFY_BULK_TIMEOUT_SECONDS = 90
+
+
 class GeoapifyPlacesService:
     def __init__(
         self,
@@ -263,9 +266,13 @@ class GeoapifyPlacesService:
 
     def fetch_city_places(self, latitude: float, longitude: float) -> tuple[dict[str, str | float | None], ...]:
         """Все места категорий в радиусе вокруг точки, без кеша (для пакетной загрузки)."""
-        return normalize_geoapify_response(self._request(latitude, longitude, limit=500))
+        return normalize_geoapify_response(
+            self._request(latitude, longitude, limit=500, timeout=GEOAPIFY_BULK_TIMEOUT_SECONDS)
+        )
 
-    def _request(self, latitude: float, longitude: float, limit: int = GEOAPIFY_LIMIT) -> object:
+    def _request(
+        self, latitude: float, longitude: float, limit: int = GEOAPIFY_LIMIT, timeout: int = 15
+    ) -> object:
         parameters = urlencode(
             {
                 "categories": GEOAPIFY_CATEGORIES,
@@ -281,7 +288,7 @@ class GeoapifyPlacesService:
         )
         self.rate_limiter.wait()
         try:
-            with urlopen(request, timeout=15) as response:
+            with urlopen(request, timeout=timeout) as response:
                 raw_body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             if error.code in (401, 403):
@@ -298,10 +305,10 @@ class GeoapifyPlacesService:
             ) from None
         except URLError as error:
             if isinstance(error.reason, TimeoutError):
-                raise StoreSearchError("Сервис Geoapify не ответил за 15 секунд.") from None
+                raise StoreSearchError(f"Сервис Geoapify не ответил за {timeout} секунд.") from None
             raise StoreSearchError("Не удалось связаться с сервисом Geoapify.") from None
         except TimeoutError:
-            raise StoreSearchError("Сервис Geoapify не ответил за 15 секунд.") from None
+            raise StoreSearchError(f"Сервис Geoapify не ответил за {timeout} секунд.") from None
         if len(raw_body) > MAX_RESPONSE_BYTES:
             raise StoreSearchError("Ответ Geoapify превышает допустимый размер.")
         try:
