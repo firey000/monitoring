@@ -11,7 +11,7 @@ ON CONFLICT (name) DO NOTHING;
 
 INSERT INTO data_source (name, source_type, base_url) VALUES
     ('Открытые данные Росстата', 'rosstat', 'https://rosstat.gov.ru'),
-    ('Каталог магазинов 2ГИС', 'gis', 'https://2gis.ru'),
+    ('Демо-справочник магазинов', 'manual', NULL),
     ('Учебный импорт CSV', 'manual', NULL)
 ON CONFLICT (name) DO NOTHING;
 
@@ -47,7 +47,7 @@ FROM (VALUES
         63.555000::numeric, 53.695000::numeric, 'DEMO-UHT-001')
 ) AS demo(district_name, name, address, latitude, longitude, external_id)
 JOIN district ON district.name = demo.district_name
-JOIN data_source AS source ON source.name = 'Каталог магазинов 2ГИС'
+JOIN data_source AS source ON source.name = 'Демо-справочник магазинов'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO price_observation
