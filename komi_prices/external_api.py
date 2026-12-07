@@ -13,6 +13,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import json
 import threading
 import time
@@ -183,3 +184,272 @@ class StoreSearchService:
             return json.loads(raw_body.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise StoreSearchError("Сервис поиска вернул ответ в неизвестном формате.") from None
+
+
+# ---------------------------------------------------------------------------------------------
+# Geoapify Places API: магазины по категориям вокруг городов Республики Коми.
+# Places API ищет по категории и месту, а не по названию, поэтому название сверяется здесь.
+# Атрибуция обязательна: © OpenStreetMap contributors и Geoapify (см. интерфейс поиска).
+# ---------------------------------------------------------------------------------------------
+
+GEOAPIFY_URL = "https://api.geoapify.com/v2/places"
+GEOAPIFY_SOURCE_NAME = "Geoapify Places"
+GEOAPIFY_SOURCE_URL = "https://www.geoapify.com"
+GEOAPIFY_CATEGORIES = (
+    "commercial.supermarket,commercial.convenience,commercial.discount_store,"
+    "commercial.food_and_drink"
+)
+GEOAPIFY_RADIUS_METERS = 15_000
+GEOAPIFY_LIMIT = 100
+# Центры городов: (широта, долгота).
+KOMI_CITY_CENTERS: dict[str, tuple[float, float]] = {
+    "Сыктывкар": (61.6688, 50.8358),
+    "Ухта": (63.5667, 53.7000),
+    "Воркута": (67.4988, 64.0000),
+}
+DUPLICATE_DISTANCE_METERS = 50.0
+
+
+class GeoapifyPlacesService:
+    def __init__(
+        self,
+        repository: Repository,
+        api_key: str,
+        base_url: str = GEOAPIFY_URL,
+        rate_limiter: RateLimiter | None = None,
+    ) -> None:
+        self.repository = repository
+        self.api_key = api_key
+        self.base_url = base_url
+        self.rate_limiter = rate_limiter or _RATE_LIMITER
+
+    def search(self, query: str) -> tuple[dict[str, str | float | None], ...]:
+        tokens = [
+            token for token in query.casefold().split()
+            if token not in {city.casefold() for city in KOMI_CITY_CENTERS}
+        ]
+        if not tokens:
+            return ()
+        source_id = self.repository.ensure_external_source(GEOAPIFY_SOURCE_NAME, GEOAPIFY_SOURCE_URL)
+        found: list[dict[str, str | float | None]] = []
+        seen: set[str] = set()
+        for city, (latitude, longitude) in KOMI_CITY_CENTERS.items():
+            places = self._places_for_city(source_id, city, latitude, longitude)
+            for place in places:
+                if place["external_id"] in seen:
+                    continue
+                name = str(place["name"]).casefold()
+                if all(token in name for token in tokens):
+                    seen.add(str(place["external_id"]))
+                    found.append(place)
+        return tuple(found)
+
+    def _places_for_city(
+        self, source_id: int, city: str, latitude: float, longitude: float
+    ) -> tuple[dict[str, str | float | None], ...]:
+        # Кешируется весь список мест города (не запрос), поэтому повторные поиски не тратят кредиты.
+        request_key = f"geoapify:places:v1:{city}:{GEOAPIFY_CATEGORIES}:{GEOAPIFY_RADIUS_METERS}"
+        cached = self.repository.get_api_cache(source_id, request_key)
+        if cached is not None:
+            body = cached["response_body"]
+            if isinstance(body, dict) and isinstance(body.get("items"), list):
+                return tuple(body["items"])
+        payload = self._request(latitude, longitude)
+        items = normalize_geoapify_response(payload)
+        self.repository.store_api_cache(
+            source_id, request_key, {"items": list(items)}, CACHE_TTL_SECONDS
+        )
+        return items
+
+    def _request(self, latitude: float, longitude: float) -> object:
+        parameters = urlencode(
+            {
+                "categories": GEOAPIFY_CATEGORIES,
+                "filter": f"circle:{longitude},{latitude},{GEOAPIFY_RADIUS_METERS}",
+                "bias": f"proximity:{longitude},{latitude}",
+                "limit": GEOAPIFY_LIMIT,
+                "apiKey": self.api_key,
+            }
+        )
+        request = Request(
+            f"{self.base_url}?{parameters}",
+            headers={"Accept": "application/json", "User-Agent": "KomiPriceMonitor/1.0"},
+        )
+        self.rate_limiter.wait()
+        try:
+            with urlopen(request, timeout=15) as response:
+                raw_body = response.read(MAX_RESPONSE_BYTES + 1)
+        except HTTPError as error:
+            if error.code in (401, 403):
+                # Ключ в сообщении не показываем: ошибка должна быть безопасной для пользователя.
+                raise StoreSearchError(
+                    "Сервис Geoapify отклонил ключ доступа. Проверьте GEOAPIFY_API_KEY на сервере."
+                ) from None
+            if error.code == 429:
+                raise StoreSearchError(
+                    "Лимит запросов Geoapify исчерпан. Повторите позже или проверьте тариф."
+                ) from None
+            raise StoreSearchError(
+                f"Сервис Geoapify вернул HTTP {error.code}. Повторите запрос позже."
+            ) from None
+        except URLError as error:
+            if isinstance(error.reason, TimeoutError):
+                raise StoreSearchError("Сервис Geoapify не ответил за 15 секунд.") from None
+            raise StoreSearchError("Не удалось связаться с сервисом Geoapify.") from None
+        except TimeoutError:
+            raise StoreSearchError("Сервис Geoapify не ответил за 15 секунд.") from None
+        if len(raw_body) > MAX_RESPONSE_BYTES:
+            raise StoreSearchError("Ответ Geoapify превышает допустимый размер.")
+        try:
+            return json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise StoreSearchError("Geoapify вернул ответ в неизвестном формате.") from None
+
+
+def normalize_geoapify_response(payload: object) -> tuple[dict[str, str | float | None], ...]:
+    if not isinstance(payload, dict) or not isinstance(payload.get("features"), list):
+        raise StoreSearchError("Geoapify вернул ответ в неизвестном формате.")
+    places: list[dict[str, str | float | None]] = []
+    for feature in payload["features"]:
+        if not isinstance(feature, dict):
+            continue
+        props = feature.get("properties") or {}
+        name = str(props.get("name") or "").strip()
+        latitude = _coordinate(props.get("lat"), -90, 90)
+        longitude = _coordinate(props.get("lon"), -180, 180)
+        if latitude is None or longitude is None:
+            coords = (feature.get("geometry") or {}).get("coordinates") or []
+            if len(coords) == 2:
+                longitude = _coordinate(coords[0], -180, 180)
+                latitude = _coordinate(coords[1], -90, 90)
+        if not name or latitude is None or longitude is None:
+            continue
+        place_id = str(props.get("place_id") or f"{latitude:.6f},{longitude:.6f}")
+        address = str(props.get("formatted") or name).strip()
+        places.append(
+            {
+                "external_id": f"geoapify/{place_id}",
+                "name": name[:150],
+                "address": address[:300],
+                "latitude": latitude,
+                "longitude": longitude,
+            }
+        )
+    return tuple(places)
+
+
+# ---------------------------------------------------------------------------------------------
+# DaData: координаты адреса, если магазин добавлен без координат. Ключ — только на сервере.
+# ---------------------------------------------------------------------------------------------
+
+DADATA_URL = "https://suggestions.dadata.ru/suggestions/api/4_1/rs/suggest/address"
+logger = logging.getLogger("komi_prices.external")
+
+
+class DaDataAddressService:
+    def __init__(self, api_key: str, base_url: str = DADATA_URL) -> None:
+        self.api_key = api_key
+        self.base_url = base_url
+
+    def locate(self, address: str) -> tuple[float, float] | None:
+        """Координаты первого подходящего адреса или None, если сервис ничего не нашёл."""
+        body = json.dumps({"query": address.strip()[:300], "count": 1}).encode("utf-8")
+        request = Request(
+            self.base_url,
+            data=body,
+            method="POST",
+            headers={
+                "Authorization": f"Token {self.api_key}",
+                "Content-Type": "application/json",
+                "Accept": "application/json",
+            },
+        )
+        try:
+            with urlopen(request, timeout=10) as response:
+                raw_body = response.read(MAX_RESPONSE_BYTES + 1)
+        except HTTPError as error:
+            raise StoreSearchError(
+                f"DaData вернул HTTP {error.code}. Проверьте DADATA_API_KEY и дневной лимит."
+            ) from None
+        except (URLError, TimeoutError):
+            raise StoreSearchError("Не удалось связаться с DaData.") from None
+        try:
+            payload = json.loads(raw_body.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise StoreSearchError("DaData вернул ответ в неизвестном формате.") from None
+        suggestions = payload.get("suggestions") if isinstance(payload, dict) else None
+        if not suggestions or not isinstance(suggestions[0], dict):
+            return None
+        data = suggestions[0].get("data") or {}
+        latitude = _coordinate(data.get("geo_lat"), -90, 90)
+        longitude = _coordinate(data.get("geo_lon"), -180, 180)
+        if latitude is None or longitude is None:
+            return None
+        return latitude, longitude
+
+
+# ---------------------------------------------------------------------------------------------
+# Объединённый поиск: OSM Nominatim + Geoapify. Ошибка одного сервиса не прерывает поиск,
+# если второй ответил. Дубликаты (одна точка в радиусе 50 м) не повторяются.
+# ---------------------------------------------------------------------------------------------
+
+
+def _distance_meters(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    from math import asin, cos, radians, sin, sqrt
+
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    return 2 * 6_371_000 * asin(sqrt(a))
+
+
+def search_combined(
+    repository: Repository,
+    query: str,
+    *,
+    nominatim_url: str,
+    contact: str,
+    geoapify_key: str = "",
+    geoapify_url: str = GEOAPIFY_URL,
+) -> StoreSearchResult:
+    normalized = query.strip()
+    if len(normalized) < 2:
+        raise StoreSearchError("Введите минимум 2 символа.")
+    if len(normalized) > 120:
+        raise StoreSearchError("Запрос не должен быть длиннее 120 символов.")
+
+    items: list[dict[str, str | float | None]] = []
+    nominatim_error: StoreSearchError | None = None
+    try:
+        result = StoreSearchService(repository, nominatim_url, contact).search_stores(normalized)
+        nominatim_source = repository.ensure_search_source()
+        for store in result.stores:
+            items.append({**store, "source_id": nominatim_source, "provider": "nominatim"})
+    except StoreSearchError as error:
+        nominatim_error = error
+
+    if geoapify_key:
+        try:
+            service = GeoapifyPlacesService(repository, geoapify_key, geoapify_url)
+            geo_places = service.search(normalized)
+            geo_source = repository.ensure_external_source(GEOAPIFY_SOURCE_NAME, GEOAPIFY_SOURCE_URL)
+            for place in geo_places:
+                duplicate = any(
+                    _distance_meters(
+                        float(place["latitude"]), float(place["longitude"]),
+                        float(item["latitude"]), float(item["longitude"]),
+                    ) < DUPLICATE_DISTANCE_METERS
+                    for item in items
+                )
+                if not duplicate:
+                    items.append({**place, "source_id": geo_source, "provider": "geoapify"})
+        except StoreSearchError as error:
+            # Геосервис вспомогательный: ошибку логируем без ключа и не показываем пользователю,
+            # если основной поиск ответил.
+            logger.warning("Geoapify: %s", error)
+            if nominatim_error is None and not items:
+                raise
+
+    if not items and nominatim_error is not None:
+        raise nominatim_error
+    return StoreSearchResult(tuple(items), from_cache=False)

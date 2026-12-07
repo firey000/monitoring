@@ -264,6 +264,7 @@ class Gateway:
                     "lat": store["latitude"],
                     "lon": store["longitude"],
                     "external_id": _text(store["external_id"]),
+                    "source_id": int(store["source_id"]) if store.get("source_id") else None,
                     "district_id": district["id"] if district else None,
                     "district": district["name"] if district else "",
                 }

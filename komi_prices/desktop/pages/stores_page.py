@@ -77,7 +77,9 @@ class StoresPage(BasePage):
 
             def create():
                 # Магазин из поиска получает источник OpenStreetMap, введённый вручную — источник manual.
-                values['source_id'] = gw.search_source_id() if prefill else gw.manual_source_id()
+                values['source_id'] = (
+                    (prefill or {}).get('source_id') or gw.search_source_id()
+                ) if prefill else gw.manual_source_id()
                 values['external_id'] = (prefill or {}).get('external_id') or None
                 gw.save_store(values)
             self.win.act(create, 'Магазин добавлен')

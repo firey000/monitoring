@@ -29,11 +29,17 @@ from .config import (
     api_port,
     api_token_secret,
     database_url,
+    dadata_api_key,
+    geoapify_api_key,
     nominatim_contact,
     nominatim_url,
 )
 from .database import Database
-from .external_api import StoreSearchError, StoreSearchService
+from .external_api import (
+    DaDataAddressService,
+    StoreSearchError,
+    search_combined,
+)
 from .repository import Repository
 
 logger = logging.getLogger("komi_prices.api")
@@ -110,6 +116,40 @@ def _require_roles(user: User, *allowed: str) -> None:
             status_code=403,
             detail="У вашей учётной записи недостаточно прав для этой операции.",
         )
+
+
+def _optional_coordinate(value: Any, minimum: float, maximum: float) -> float | None:
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return None
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail="Координаты должны быть числами.") from None
+    if not minimum <= number <= maximum:
+        raise HTTPException(status_code=422, detail="Координаты вне допустимого диапазона.")
+    return number
+
+
+def _fill_missing_coordinates(values: dict[str, Any]) -> None:
+    """Если координаты не указаны, определяет их по адресу через DaData (ключ только на сервере).
+
+    Координаты, введённые пользователем, не меняются. Если DaData недоступен, магазин
+    сохраняется без координат, а причина пишется в журнал сервера.
+    """
+    values["latitude"] = _optional_coordinate(values.get("latitude"), -90, 90)
+    values["longitude"] = _optional_coordinate(values.get("longitude"), -180, 180)
+    if values["latitude"] is not None and values["longitude"] is not None:
+        return
+    key = dadata_api_key()
+    if not key:
+        return
+    try:
+        located = DaDataAddressService(key).locate(values["address"])
+    except StoreSearchError as error:
+        logger.warning("DaData: %s", error)
+        return
+    if located is not None:
+        values["latitude"], values["longitude"] = located
 
 
 def _as_id(args: dict[str, Any], name: str, optional: bool = False) -> int | None:
@@ -222,6 +262,7 @@ def _dispatch_rpc(
                 raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
         values["district_id"] = int(values["district_id"])
         values["source_id"] = int(values["source_id"])
+        _fill_missing_coordinates(values)
         store_id = _as_id(args, "store_id", optional=True)
         return repository.save_store(user.user_id, values, store_id)
     if operation == "set_store_active":
@@ -267,9 +308,13 @@ def _dispatch_rpc(
         if not isinstance(query, str):
             raise HTTPException(status_code=422, detail="Укажите текст поиска.")
         try:
-            result = StoreSearchService(
-                repository, nominatim_url(), nominatim_contact()
-            ).search_stores(query)
+            result = search_combined(
+                repository,
+                query,
+                nominatim_url=nominatim_url(),
+                contact=nominatim_contact(),
+                geoapify_key=geoapify_api_key(),
+            )
         except StoreSearchError as error:
             raise HTTPException(status_code=502, detail=str(error)) from None
         return {

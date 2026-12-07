@@ -49,6 +49,6 @@ class StoreSearchPage(BasePage):
         r = self.win.search_results[i]
         self.win.prefill = {'name': r['name'], 'addr': r['addr'], 'district': r['district'],
                             'lat': r['lat'], 'lon': r['lon'], 'src': SEARCH_SOURCE,
-                            'external_id': r['external_id']}
+                            'external_id': r['external_id'], 'source_id': r.get('source_id')}
         self.win.go('stores')
         self.win.pages['stores'].open_store_form(None)

@@ -111,3 +111,14 @@ def api_port() -> int:
     if not 1 <= value <= 65535:
         raise ConfigurationError("API_PORT должен быть числом от 1 до 65535.")
     return value
+
+def geoapify_api_key() -> str:
+    """Ключ Geoapify Places API (поиск объектов по категориям). Пусто — сервис отключён."""
+    load_dotenv(APP_DIR / ".env")
+    return os.getenv("GEOAPIFY_API_KEY", "").strip()
+
+
+def dadata_api_key() -> str:
+    """Ключ DaData (подсказки адресов). Пусто — сервис отключён. Хранится только на сервере API."""
+    load_dotenv(APP_DIR / ".env")
+    return os.getenv("DADATA_API_KEY", "").strip()

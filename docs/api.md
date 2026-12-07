@@ -95,6 +95,17 @@ The interactive OpenAPI page is available at `/api/v1/docs`.
 - `NOMINATIM_CONTACT`: contact address sent in the User-Agent to OpenStreetMap
   Nominatim. Store search requires it.
 - `NOMINATIM_URL`: optional Nominatim search URL (default public instance).
+- `GEOAPIFY_API_KEY`: optional. Adds shops from Geoapify Places (categories
+  supermarket, convenience, discount store, food and drink within 15 km of
+  Syktyvkar, Ukhta and Vorkuta). Without the key, only Nominatim is used.
+- `DADATA_API_KEY`: optional. Fills latitude and longitude of a store saved
+  without coordinates, using the address. Coordinates entered by the user are
+  never changed. If DaData is unavailable, the store is saved without
+  coordinates.
+
+Search results (`search_stores`) include `provider` (`nominatim` or
+`geoapify`) and `source_id`. A store picked from the results is saved with the
+source of the service that found it.
   Never sent to desktop clients.
 - `API_HOST` and `API_PORT`: listener address and port. `API_HOST` is restricted
   to loopback; use a separate HTTPS reverse proxy for remote clients.

@@ -423,6 +423,22 @@ class Repository:
             ).fetchone()
             return int(row["source_id"])
 
+    def ensure_external_source(self, name: str, base_url: str) -> int:
+        """Регистрирует внешний источник (геосервис) или включает ранее созданный."""
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO data_source (name, source_type, base_url, is_active)
+                VALUES (%s, 'gis', %s, TRUE)
+                ON CONFLICT (name) DO UPDATE
+                SET base_url = EXCLUDED.base_url,
+                    is_active = TRUE
+                RETURNING source_id
+                """,
+                (name, base_url),
+            ).fetchone()
+            return int(row["source_id"])
+
     def set_user_role(self, actor_id: int, target_id: int, role_name: str) -> None:
         """Заменяет единственную роль пользователя. Последнего администратора понизить нельзя."""
         allowed = ("administrator", "operator", "analyst", "viewer")
