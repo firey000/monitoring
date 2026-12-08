@@ -1289,6 +1289,20 @@ class Repository:
 
         return batch_id, inserted_count, len(errors), tuple(errors)
 
+    def export_prices_format(
+        self,
+        file_path: str | Path,
+        fmt: str,
+        columns: tuple[str, ...],
+        delimiter: str = ";",
+        **filters: Any,
+    ) -> int:
+        """Выгрузка наблюдений в CSV, JSON или XLSX с выбранными колонками (пункт 1.6 SRS)."""
+        from .export_formats import write_export
+
+        rows = self.list_prices(**filters)
+        return write_export(file_path, fmt, columns, rows, delimiter=delimiter)
+
     def export_prices(self, file_path: str | Path, **filters: Any) -> int:
         import csv
 

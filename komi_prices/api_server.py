@@ -788,6 +788,63 @@ def create_app(
             ),
         )
 
+    @app.get(f"{API_PREFIX}/exports/prices/{{fmt}}")
+    def export_prices_format(
+        request: Request,
+        fmt: str,
+        search: str = "",
+        product_id: int | None = None,
+        district_id: int | None = None,
+        date_from: date | None = None,
+        date_to: date | None = None,
+        limit: int = 2000,
+        columns: str = "",
+        delimiter: str = ";",
+    ) -> FileResponse:
+        """Наблюдения цен в формате csv, json или xlsx. Фильтры и колонки задаёт клиент."""
+        current_user(request)
+        from .export_formats import FORMATS, normalize_columns
+
+        if fmt not in FORMATS:
+            raise HTTPException(status_code=404, detail="Формат выгрузки не найден.")
+        try:
+            selected = normalize_columns(columns)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        if delimiter not in (";", ","):
+            raise HTTPException(status_code=422, detail="Разделитель должен быть «;» или «,».")
+        filters: dict[str, Any] = {
+            "search": search[:120],
+            "product_id": product_id,
+            "district_id": district_id,
+            "date_from": date_from,
+            "date_to": date_to,
+            "limit": max(1, min(2000, limit)),
+        }
+        temporary_directory = tempfile.mkdtemp(prefix="komi-price-export-")
+        export_path = Path(temporary_directory) / f"price_observations.{fmt}"
+        try:
+            count = get_repository(request).export_prices_format(
+                export_path, fmt, selected, delimiter=delimiter, **filters
+            )
+        except ValueError as error:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except Exception:
+            shutil.rmtree(temporary_directory, ignore_errors=True)
+            logger.exception("Price export failed: %s", fmt)
+            raise HTTPException(status_code=500, detail="Не удалось создать выгрузку.") from None
+
+        return FileResponse(
+            export_path,
+            media_type=FORMATS[fmt],
+            filename=f"price_observations.{fmt}",
+            headers={"X-Export-Count": str(count)},
+            background=BackgroundTask(
+                shutil.rmtree, temporary_directory, ignore_errors=True
+            ),
+        )
+
     @app.get(f"{API_PREFIX}/exports/{{dataset}}.csv")
     def export_dataset(request: Request, dataset: str) -> Response:
         """CSV-выгрузка справочников и журнала через API (наблюдения — см. prices.csv)."""

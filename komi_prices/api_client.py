@@ -191,6 +191,23 @@ class ApiClient:
                 raise ApiClientError("Выгрузка превышает допустимый размер файла.")
             Path(file_path).write_bytes(content)
 
+    def download_prices_format(
+        self, file_path: str | Path, fmt: str, filters: dict[str, Any]
+    ) -> int:
+        query = "?" + urlencode(
+            {key: _json_default(value) if isinstance(value, (date, datetime, Decimal)) else value
+             for key, value in filters.items() if value not in (None, "")}
+        )
+        with self._open(f"exports/prices/{fmt}{query}", "GET", timeout=60) as response:
+            content = response.read(20_000_000)
+            if len(content) >= 20_000_000:
+                raise ApiClientError("Выгрузка превышает допустимый размер файла.")
+            Path(file_path).write_bytes(content)
+            try:
+                return int(response.headers.get("X-Export-Count", "0"))
+            except ValueError:
+                return 0
+
     def download_csv(
         self, file_path: str | Path, filters: dict[str, Any] | None = None
     ) -> int:

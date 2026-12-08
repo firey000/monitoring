@@ -347,6 +347,14 @@ class Gateway:
         """Серверная выгрузка products, stores или audit."""
         self.client.download_dataset(dataset, path)
 
+    def export_prices_format(self, path: str | Path, fmt: str, columns: str = "",
+                             date_from=None, date_to=None, delimiter: str = ";") -> int:
+        """Выгрузка наблюдений: формат, колонки, период и разделитель выбирает пользователь."""
+        return self.client.download_prices_format(path, fmt, {
+            "limit": 2000, "columns": columns, "date_from": date_from, "date_to": date_to,
+            "delimiter": delimiter,
+        })
+
     def export_prices(self, path: str | Path) -> int:
         """Серверная выгрузка наблюдений цен (до 2000 строк). Период и разделитель — на клиенте."""
         return self.client.download_csv(path, {"limit": 2000})
