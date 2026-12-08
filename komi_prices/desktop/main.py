@@ -39,6 +39,7 @@ from .pages.products_page import ProductsPage
 from .pages.reports_page import ReportsPage
 from .pages.store_search_page import StoreSearchPage
 from .pages.stores_page import StoresPage
+from .pages.trash_page import TrashPage
 
 ALL = ('administrator', 'operator', 'analyst', 'viewer')
 
@@ -49,13 +50,13 @@ ACCESS = {
     'import': ('administrator', 'operator'),
     'export': ('administrator', 'operator', 'analyst'),
     'admin': ('administrator',), 'audit': ('administrator',), 'logs': ('administrator',),
-    'store_search': ('administrator',),
+    'store_search': ('administrator',), 'trash': ('administrator',),
 }
 
 # Пункты меню. store_search открывается из раздела «Магазины», в меню не выводится.
 MENU = [
     ('Главная', [('dashboard', 'Дашборд')]),
-    ('Справочники', [('products', 'Товары'), ('stores', 'Магазины'), ('districts', 'Районы')]),
+    ('Справочники', [('products', 'Товары'), ('stores', 'Магазины'), ('districts', 'Районы'), ('trash', 'Корзина')]),
     ('Наблюдения', [('prices', 'История цен'), ('import', 'Импорт CSV'), ('export', 'Экспорт CSV')]),
     ('Анализ', [('compare', 'Сравнение цен'), ('map', 'Карта магазинов'), ('reports', 'Отчёты')]),
     ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы')]),
@@ -99,7 +100,7 @@ PAGE_CLASSES = {
     'dashboard': DashboardPage, 'products': ProductsPage, 'stores': StoresPage,
     'store_search': StoreSearchPage, 'districts': DistrictsPage, 'prices': PricesPage,
     'import': ImportPage, 'export': ExportPage, 'compare': ComparePage, 'reports': ReportsPage,
-    'map': MapPage, 'admin': AdminPage, 'audit': AuditPage, 'logs': LogsPage,
+    'map': MapPage, 'admin': AdminPage, 'audit': AuditPage, 'logs': LogsPage, 'trash': TrashPage,
 }
 
 
