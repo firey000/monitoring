@@ -191,3 +191,34 @@ def connect_store_links(table, col, on_store):
         if sid is not None:
             on_store(sid)
     table.cellClicked.connect(clicked)
+
+
+def apply_view(table, text, page, page_size):
+    """Поиск по тексту и постраничный просмотр (пункт 1.4 SRS).
+
+    Сначала отбираются строки, подходящие под текст, затем показывается одна страница
+    из них. page_size=0 — все строки. Возвращает (страница, всего страниц, всего строк).
+    """
+    needle = text.strip().lower()
+    matched = []
+    for r in range(table.rowCount()):
+        hit = not needle
+        if not hit:
+            for c in range(table.columnCount()):
+                item = table.item(r, c)
+                if item and needle in item.text().lower():
+                    hit = True
+                    break
+        if hit:
+            matched.append(r)
+    total = len(matched)
+    if page_size and page_size > 0:
+        pages = max(1, -(-total // page_size))
+        page = min(max(page, 0), pages - 1)
+        visible = set(matched[page * page_size:(page + 1) * page_size])
+    else:
+        pages, page = 1, 0
+        visible = set(matched)
+    for r in range(table.rowCount()):
+        table.setRowHidden(r, r not in visible)
+    return page, pages, total
