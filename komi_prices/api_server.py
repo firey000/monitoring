@@ -24,7 +24,10 @@ from starlette.background import BackgroundTask
 
 from .api_security import issue_access_token, read_access_token
 from .auth import AuthService, User
+from .app_log import LEVELS, configure_logging, read_entries
 from .config import (
+    api_log_dir,
+    api_log_level,
     api_host,
     api_port,
     api_token_secret,
@@ -88,6 +91,11 @@ class _AuthAttemptLimiter:
     def clear(self, key: str) -> None:
         with self.lock:
             self.events.pop(key, None)
+
+
+def _safe_log_text(value: str) -> str:
+    """Убирает переводы строк из пользовательского ввода, чтобы нельзя было подделать запись журнала."""
+    return value.replace("\r", " ").replace("\n", " ")[:60]
 
 
 def _serialize(value: Any) -> Any:
@@ -566,13 +574,32 @@ def create_app(
             payload.login, payload.password
         )
         if error or user is None:
+            logger.warning("Неудачный вход: логин %r, IP %s", _safe_log_text(payload.login), request.client.host if request.client else "-")
             raise HTTPException(status_code=401, detail=error or "Не удалось выполнить вход.")
+        logger.info("Вход выполнен: логин %r", _safe_log_text(user.login))
         return {
             "access_token": issue_access_token(user.user_id, get_secret(request)),
             "token_type": "bearer",
             "expires_in": 8 * 60 * 60,
             "user": _user_payload(user),
         }
+
+    @app.get(f"{API_PREFIX}/logs")
+    def work_log(
+        request: Request,
+        level: str | None = None,
+        q: str | None = None,
+        limit: int = 200,
+    ) -> dict[str, Any]:
+        """Журнал работы API для экрана логов. Только администратор."""
+        _require_roles(current_user(request), "administrator")
+        entries = read_entries(
+            api_log_dir() / "api.log",
+            level=level,
+            query=(q or "")[:120],
+            limit=max(1, min(500, limit)),
+        )
+        return {"levels": list(LEVELS), "entries": entries}
 
     @app.post(f"{API_PREFIX}/auth/register", status_code=201)
     def register(payload: RegistrationPayload, request: Request) -> dict[str, Any]:
@@ -760,10 +787,13 @@ app = create_app()
 
 
 def main() -> None:
+    log_path = configure_logging(api_log_dir(), api_log_level())
+    host, port = api_host(), api_port()
+    logger.info("Запуск API на %s:%s, журнал: %s", host, port, log_path)
     uvicorn.run(
         app,
-        host=api_host(),
-        port=api_port(),
+        host=host,
+        port=port,
         proxy_headers=False,
         server_header=False,
     )

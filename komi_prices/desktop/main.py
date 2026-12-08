@@ -20,11 +20,12 @@ from PySide6.QtWidgets import (
 )
 
 from ..api_client import ApiClient, ApiClientError
-from ..external_api import StoreSearchError
+from ..models import StoreSearchError
 from .data import ROLE_NAMES, load
 from .gateway import Gateway
 from .pages.admin_page import AdminPage
 from .pages.audit_page import AuditPage
+from .pages.logs_page import LogsPage
 from .pages.compare_page import ComparePage
 from .pages.dashboard_page import DashboardPage
 from .pages.districts_page import DistrictsPage
@@ -47,7 +48,7 @@ ACCESS = {
     'compare': ALL, 'map': ALL, 'reports': ALL,
     'import': ('administrator', 'operator'),
     'export': ('administrator', 'operator', 'analyst'),
-    'admin': ('administrator',), 'audit': ('administrator',),
+    'admin': ('administrator',), 'audit': ('administrator',), 'logs': ('administrator',),
     'store_search': ('administrator',),
 }
 
@@ -57,7 +58,7 @@ MENU = [
     ('Справочники', [('products', 'Товары'), ('stores', 'Магазины'), ('districts', 'Районы')]),
     ('Наблюдения', [('prices', 'История цен'), ('import', 'Импорт CSV'), ('export', 'Экспорт CSV')]),
     ('Анализ', [('compare', 'Сравнение цен'), ('map', 'Карта магазинов'), ('reports', 'Отчёты')]),
-    ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита')]),
+    ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы')]),
 ]
 
 
@@ -98,7 +99,7 @@ PAGE_CLASSES = {
     'dashboard': DashboardPage, 'products': ProductsPage, 'stores': StoresPage,
     'store_search': StoreSearchPage, 'districts': DistrictsPage, 'prices': PricesPage,
     'import': ImportPage, 'export': ExportPage, 'compare': ComparePage, 'reports': ReportsPage,
-    'map': MapPage, 'admin': AdminPage, 'audit': AuditPage,
+    'map': MapPage, 'admin': AdminPage, 'audit': AuditPage, 'logs': LogsPage,
 }
 
 

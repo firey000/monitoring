@@ -4,7 +4,7 @@
 Запросы идут через сервер приложения, результаты кешируются на сервере на 24 часа.
 """
 from ..data import DB
-from ...external_api import StoreSearchError
+from ...models import StoreSearchError
 from ...api_client import ApiClientError
 from .base import BasePage, actions, button, fill_table
 

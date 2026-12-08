@@ -10,9 +10,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
-from .auth import User
 from .config import api_base_url
-from .external_api import StoreSearchResult
+from .models import StoreSearchResult, User
 
 
 class ApiClientError(RuntimeError):
@@ -383,6 +382,15 @@ class RemoteRepository:
 
     def users(self):
         return _decode_rows(self.client.rpc("users"))
+
+    def work_log(self, level: str | None = None, query: str | None = None, limit: int = 200) -> dict[str, Any]:
+        """Журнал работы API (только администратор)."""
+        params = {"limit": limit}
+        if level:
+            params["level"] = level
+        if query:
+            params["q"] = query
+        return self.client.request(f"logs?{urlencode(params)}")
 
     def set_user_active(self, actor_id: int, target_id: int, active: bool):
         return self.client.rpc(

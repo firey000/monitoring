@@ -7,7 +7,9 @@ from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
 
-APP_DIR = Path(__file__).resolve().parents[1]
+from .paths import project_root
+
+APP_DIR = project_root()
 
 
 class ConfigurationError(RuntimeError):
@@ -42,6 +44,22 @@ def nominatim_url() -> str:
     return value or "https://nominatim.openstreetmap.org/search"
 
 
+def _is_private(address) -> bool:
+    """Адрес локальной сети (RFC 1918 / частный диапазон)."""
+    return address.version == 4 and address.is_private
+
+
+def _is_local_host(hostname: str | None) -> bool:
+    """localhost или адрес локальной сети: для них разрешён HTTP без шифрования."""
+    if hostname in {"localhost", "::1"}:
+        return True
+    try:
+        address = ipaddress.ip_address(hostname or "")
+    except ValueError:
+        return False
+    return address.is_loopback or _is_private(address)
+
+
 def api_base_url() -> str:
     load_dotenv(APP_DIR / ".env")
     value = os.getenv(
@@ -58,11 +76,7 @@ def api_base_url() -> str:
             "API_BASE_URL не должен содержать логин, пароль, query-параметры "
             "или fragment."
         )
-    if parsed.scheme == "http" and parsed.hostname not in {
-        "localhost",
-        "127.0.0.1",
-        "::1",
-    }:
+    if parsed.scheme == "http" and not _is_local_host(parsed.hostname):
         raise ConfigurationError(
             "Для удалённого API нужен HTTPS. HTTP разрешён только для "
             "локального сервера."
@@ -93,10 +107,10 @@ def api_host() -> str:
             "API_HOST должен быть localhost, 127.0.0.1 или ::1. "
             "Для внешнего доступа настройте HTTPS reverse proxy."
         ) from None
-    if not address.is_loopback:
+    if not (address.is_loopback or _is_private(address)):
         raise ConfigurationError(
-            "API_HOST может указывать только на loopback. Для внешнего доступа "
-            "настройте HTTPS reverse proxy."
+            "API_HOST должен быть loopback или адресом локальной сети (10.x, 172.16–31.x, 192.168.x). "
+            "Для доступа из интернета настройте HTTPS reverse proxy."
         )
     return value
 
@@ -122,3 +136,17 @@ def dadata_api_key() -> str:
     """Ключ DaData (подсказки адресов). Пусто — сервис отключён. Хранится только на сервере API."""
     load_dotenv(APP_DIR / ".env")
     return os.getenv("DADATA_API_KEY", "").strip()
+
+
+def api_log_dir() -> Path:
+    """Папка журнала работы API (файл api.log с ротацией). По умолчанию — logs/ рядом с проектом."""
+    load_dotenv(APP_DIR / ".env")
+    value = os.getenv("API_LOG_DIR", "").strip()
+    return Path(value) if value else APP_DIR / "logs"
+
+
+def api_log_level() -> str:
+    """Минимальный уровень записей журнала: DEBUG, INFO, WARNING, ERROR."""
+    load_dotenv(APP_DIR / ".env")
+    value = os.getenv("API_LOG_LEVEL", "").strip().upper()
+    return value if value in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"} else "INFO"

@@ -8,8 +8,9 @@ from PySide6.QtWidgets import (
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-UI_DIR = os.path.join(ROOT, 'ui')
+from ...paths import resource_root
+
+UI_DIR = os.path.join(str(resource_root()), 'komi_prices', 'desktop', 'ui')
 
 BADGES = {
     'ok': 'background:#d8f3e1; color:#17693a; border-radius:9px; padding:2px 8px;',

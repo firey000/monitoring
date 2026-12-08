@@ -1,31 +1,15 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
 
 from argon2 import PasswordHasher
 from argon2.exceptions import InvalidHashError, VerificationError, VerifyMismatchError
 from psycopg.types.json import Jsonb
 
 from .database import Database
+from .models import User
 
 
 password_hasher = PasswordHasher()
-
-
-@dataclass(frozen=True)
-class User:
-    user_id: int
-    login: str
-    full_name: str
-    roles: frozenset[str]
-
-    @property
-    def is_admin(self) -> bool:
-        return "administrator" in self.roles
-
-    @property
-    def can_edit_prices(self) -> bool:
-        return bool(self.roles & {"administrator", "operator"})
 
 
 class AuthService:

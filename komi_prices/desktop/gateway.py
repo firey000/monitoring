@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from ..api_client import ApiClient, RemoteRepository
-from ..external_api import StoreSearchError
+from ..models import StoreSearchError
 
 ROLE_PRIORITY = ("administrator", "operator", "analyst", "viewer")
 ROLE_NAMES = {
@@ -300,6 +300,10 @@ class Gateway:
             }
             for row in self.repo.recent_audit(limit)
         ]
+
+    def work_log(self, level: str | None = None, query: str | None = None, limit: int = 200) -> dict[str, Any]:
+        """Записи журнала работы API от новых к старым. Фильтры применяет сервер."""
+        return self.repo.work_log(level, query, limit)
 
     def users(self) -> list[dict[str, Any]]:
         return [

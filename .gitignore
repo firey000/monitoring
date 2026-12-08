@@ -3,3 +3,8 @@
 __pycache__/
 *.pyc
 *.dump
+logs/
+dist/
+build/
+.venv-client/
+*.spec

@@ -20,12 +20,12 @@ import socket
 import ssl
 import threading
 import time
-from dataclasses import dataclass
 from math import isfinite
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode, urlsplit
 from urllib.request import Request, urlopen
 
+from .models import StoreSearchError, StoreSearchResult
 from .repository import Repository
 
 NOMINATIM_DEFAULT_URL = "https://nominatim.openstreetmap.org/search"
@@ -35,16 +35,6 @@ MAX_RESPONSE_BYTES = 2_000_000
 MIN_REQUEST_INTERVAL_SECONDS = 1.0
 # Ограничивающий прямоугольник Республики Коми: left, top, right, bottom (долгота/широта).
 KOMI_VIEWBOX = "44.0,68.5,66.0,58.9"
-
-
-class StoreSearchError(RuntimeError):
-    """Безопасное для пользователя сообщение об ошибке поиска."""
-
-
-@dataclass(frozen=True)
-class StoreSearchResult:
-    stores: tuple[dict[str, str | float | None], ...]
-    from_cache: bool
 
 
 class RateLimiter:
