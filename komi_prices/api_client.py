@@ -122,6 +122,41 @@ class ApiClient:
         self.access_token = str(payload["access_token"])
         return _user_from_payload(payload), None
 
+    # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) --------------------------------------------
+
+    @staticmethod
+    def _wizard_payload(file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None) -> dict[str, Any]:
+        path = Path(file_path)
+        if path.suffix.casefold() != ".csv":
+            raise ApiClientError("Для импорта выберите файл CSV.")
+        raw = path.read_bytes()
+        if len(raw) > 10_000_000:
+            raise ApiClientError("Размер CSV-файла не должен превышать 10 МБ.")
+        return {
+            "filename": path.name,
+            "content_b64": base64.b64encode(raw).decode("ascii"),
+            "mapping": mapping,
+            "delimiter": delimiter,
+        }
+
+    def import_preview(self, file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None) -> dict[str, Any]:
+        return self.post_json("imports/preview", self._wizard_payload(file_path, mapping, delimiter))
+
+    def import_apply(self, file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None,
+                     source_id: int, strict: bool) -> dict[str, Any]:
+        payload = self._wizard_payload(file_path, mapping, delimiter)
+        payload.update({"source_id": source_id, "strict": strict})
+        return self.post_json("imports/apply", payload)
+
+    def list_import_mappings(self) -> list[dict[str, Any]]:
+        return self.request("imports/mappings")
+
+    def save_import_mapping(self, name: str, delimiter: str, mapping: dict[str, str]) -> dict[str, Any]:
+        return self.request("imports/mappings", "POST", {"name": name, "delimiter": delimiter, "mapping": mapping})
+
+    def delete_import_mapping(self, mapping_id: int) -> dict[str, Any]:
+        return self.request(f"imports/mappings/{int(mapping_id)}", "DELETE")
+
     def totp_status(self) -> dict[str, Any]:
         return self.request("auth/totp")
 
@@ -181,6 +216,13 @@ class ApiClient:
             ).decode("ascii"),
         }
         with self._open("imports", "POST", raw, headers, timeout=90) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def post_json(self, path: str, payload: dict[str, Any], timeout: float = 180) -> Any:
+        """POST с JSON и увеличенным таймаутом (импорт и предпросмотр могут идти дольше 20 с)."""
+        raw = json.dumps(payload, ensure_ascii=False, default=_json_default).encode("utf-8")
+        headers = {"Content-Type": "application/json; charset=utf-8"}
+        with self._open(path, "POST", raw, headers, timeout=timeout) as response:
             return json.loads(response.read().decode("utf-8"))
 
     def download_dataset(self, dataset: str, file_path: str | Path) -> None:

@@ -57,19 +57,46 @@ def _parse_timestamp(value: str) -> datetime:
     return parsed
 
 
-def parse_price_csv_stream(stream: TextIO) -> CsvParseResult:
-    sample = stream.read(4096)
-    stream.seek(0)
-    try:
-        dialect = csv.Sniffer().sniff(sample, delimiters=";,")
-    except csv.Error:
-        dialect = csv.excel
+def parse_price_csv_stream(
+    stream: TextIO,
+    mapping: dict[str, str] | None = None,
+    delimiter: str | None = None,
+) -> CsvParseResult:
+    """Разбирает CSV наблюдений.
+
+    mapping — сопоставление «колонка приложения → колонка файла» (мастер импорта, пункт 1.5 SRS).
+    Без mapping имена колонок файла должны совпадать с именами приложения.
+    delimiter — «;» или «,»; если не задан, определяется автоматически.
+    """
+    if delimiter is None:
+        sample = stream.read(4096)
+        stream.seek(0)
+        try:
+            dialect = csv.Sniffer().sniff(sample, delimiters=";,")
+        except csv.Error:
+            dialect = csv.excel
+    else:
+        if delimiter not in (";", ","):
+            return CsvParseResult((), ("Разделитель должен быть «;» или «,».",), 0)
+
+        class _Dialect(csv.excel):
+            pass
+
+        _Dialect.delimiter = delimiter
+        dialect = _Dialect
 
     reader = csv.DictReader(stream, dialect=dialect)
     if not reader.fieldnames:
         return CsvParseResult((), ("В файле отсутствует строка заголовков.",), 0)
 
-    reader.fieldnames = [name.strip().lstrip("\ufeff") for name in reader.fieldnames]
+    names = [name.strip().lstrip("\ufeff") for name in reader.fieldnames]
+    if mapping is not None:
+        problems = _mapping_problems(mapping, names)
+        if problems:
+            return CsvParseResult((), tuple(problems), 0)
+        renames = {file_column: canonical for canonical, file_column in mapping.items()}
+        names = [renames.get(name, name) for name in names]
+    reader.fieldnames = names
     missing = REQUIRED_COLUMNS - set(reader.fieldnames)
     if missing:
         names = ", ".join(sorted(missing))
@@ -115,6 +142,28 @@ def parse_price_csv_stream(stream: TextIO) -> CsvParseResult:
     return CsvParseResult(tuple(rows), tuple(errors), total_rows)
 
 
-def parse_price_csv(path: str | Path) -> CsvParseResult:
+def _mapping_problems(mapping: dict[str, str], file_columns: list[str]) -> list[str]:
+    """Проверка сопоставления до разбора строк: все нужные поля указаны, колонки есть в файле."""
+    problems: list[str] = []
+    unknown = sorted(set(mapping) - REQUIRED_COLUMNS)
+    if unknown:
+        problems.append("Неизвестные поля в сопоставлении: " + ", ".join(unknown) + ".")
+    absent = sorted(REQUIRED_COLUMNS - {k for k, v in mapping.items() if v})
+    if absent:
+        problems.append("Не сопоставлены обязательные поля: " + ", ".join(absent) + ".")
+    chosen = [v for v in mapping.values() if v]
+    if len(set(chosen)) != len(chosen):
+        problems.append("Одна колонка файла сопоставлена с двумя полями.")
+    not_in_file = sorted({v for v in chosen if v not in file_columns})
+    if not_in_file:
+        problems.append("Колонки не найдены в файле: " + ", ".join(not_in_file) + ".")
+    return problems
+
+
+def parse_price_csv(
+    path: str | Path,
+    mapping: dict[str, str] | None = None,
+    delimiter: str | None = None,
+) -> CsvParseResult:
     with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
-        return parse_price_csv_stream(stream)
+        return parse_price_csv_stream(stream, mapping=mapping, delimiter=delimiter)

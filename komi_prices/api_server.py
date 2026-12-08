@@ -447,6 +447,46 @@ def _dispatch_rpc(
     raise HTTPException(status_code=404, detail="Операция API не найдена.")
 
 
+class ImportFilePayload(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_b64: str = Field(min_length=1, max_length=14_000_000)
+    mapping: dict[str, str | None] | None = None
+    delimiter: str | None = Field(default=None, max_length=1)
+
+
+class ImportApplyPayload(ImportFilePayload):
+    source_id: int = Field(gt=0)
+    strict: bool = False
+
+
+class ImportMappingPayload(BaseModel):
+    name: str = Field(min_length=1, max_length=80)
+    delimiter: str = Field(default=";", max_length=1)
+    mapping: dict[str, str | None] = Field(default_factory=dict)
+
+
+def _checked_mapping(mapping: dict[str, str | None] | None) -> dict[str, str] | None:
+    """Сопоставление «поле приложения → колонка файла». Пустые значения отбрасываются."""
+    if mapping is None:
+        return None
+    cleaned: dict[str, str] = {}
+    for key, value in mapping.items():
+        if value is None or not str(value).strip():
+            continue
+        cleaned[str(key)] = str(value).strip()
+    return cleaned
+
+
+def _jsonable(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    result = []
+    for row in rows:
+        item = dict(row)
+        if isinstance(item.get("created_at"), datetime):
+            item["created_at"] = item["created_at"].isoformat()
+        result.append(item)
+    return result
+
+
 def create_app(
     database: Database | None = None,
     token_secret: str | None = None,
@@ -787,6 +827,98 @@ def create_app(
                 shutil.rmtree, temporary_directory, ignore_errors=True
             ),
         )
+
+    # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) -------------------------------------------
+
+    def _decode_import_file(payload: "ImportFilePayload") -> Path:
+        """Декодирует CSV из JSON во временный файл. Вызывающий удаляет каталог."""
+        if not payload.filename.casefold().endswith(".csv") or len(payload.filename) > 255:
+            raise HTTPException(status_code=422, detail="Нужно передать CSV-файл.")
+        try:
+            body = base64.b64decode(payload.content_b64, validate=True)
+        except (ValueError, TypeError):
+            raise HTTPException(status_code=422, detail="Файл передан некорректно.") from None
+        if not body:
+            raise HTTPException(status_code=422, detail="CSV-файл пуст.")
+        if len(body) > MAX_CSV_BYTES:
+            raise HTTPException(status_code=413, detail="CSV-файл не должен превышать 10 МБ.")
+        directory = Path(tempfile.mkdtemp(prefix="komi-price-wizard-"))
+        path = directory / Path(payload.filename).name
+        path.write_bytes(body)
+        return path
+
+    @app.post(f"{API_PREFIX}/imports/preview")
+    def import_preview(payload: "ImportFilePayload", request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        mapping = _checked_mapping(payload.mapping)
+        path = _decode_import_file(payload)
+        try:
+            return get_repository(request).preview_price_csv(path, mapping, payload.delimiter)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        finally:
+            shutil.rmtree(path.parent, ignore_errors=True)
+
+    @app.post(f"{API_PREFIX}/imports/apply")
+    def import_apply(payload: "ImportApplyPayload", request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        mapping = _checked_mapping(payload.mapping)
+        path = _decode_import_file(payload)
+        try:
+            batch_id, loaded, failed, errors = get_repository(request).import_prices(
+                user.user_id,
+                payload.source_id,
+                path,
+                mapping=mapping,
+                delimiter=payload.delimiter,
+                strict=payload.strict,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        except Exception:
+            logger.exception("Wizard import failed")
+            raise HTTPException(
+                status_code=400,
+                detail="Импорт отменён: данные не сохранены. Проверьте файл и попробуйте снова.",
+            ) from None
+        finally:
+            shutil.rmtree(path.parent, ignore_errors=True)
+        return {
+            "batch_id": batch_id,
+            "loaded": loaded,
+            "failed": failed,
+            "errors": list(errors),
+            "rolled_back": bool(payload.strict and errors and loaded == 0),
+        }
+
+    @app.get(f"{API_PREFIX}/imports/mappings")
+    def import_mappings(request: Request) -> list[dict[str, Any]]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        rows = get_repository(request).list_import_mappings(user.user_id)
+        return _jsonable(rows)
+
+    @app.post(f"{API_PREFIX}/imports/mappings")
+    def save_import_mapping(payload: "ImportMappingPayload", request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        mapping = _checked_mapping(payload.mapping)
+        if not mapping or any(not v for v in mapping.values()):
+            raise HTTPException(status_code=422, detail="Укажите колонку файла для каждого поля.")
+        mapping_id = get_repository(request).save_import_mapping(
+            user.user_id, payload.name.strip(), payload.delimiter, mapping
+        )
+        return {"import_mapping_id": mapping_id}
+
+    @app.delete(f"{API_PREFIX}/imports/mappings/{{mapping_id}}")
+    def delete_import_mapping(mapping_id: int, request: Request) -> dict[str, bool]:
+        user = current_user(request)
+        _require_roles(user, "administrator", "operator")
+        if not get_repository(request).delete_import_mapping(user.user_id, mapping_id):
+            raise HTTPException(status_code=404, detail="Сопоставление не найдено.")
+        return {"deleted": True}
 
     @app.get(f"{API_PREFIX}/exports/prices/{{fmt}}")
     def export_prices_format(

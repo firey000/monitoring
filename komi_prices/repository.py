@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from .csv_import import CsvParseResult, parse_price_csv
+from .csv_import import CsvParseResult, PriceCsvRow, parse_price_csv
 from .database import Database
 
 
@@ -1123,16 +1123,142 @@ class Repository:
                 {"is_active": active},
             )
 
+    def _validate_price_rows(
+        self,
+        connection: psycopg.Connection,
+        parsed: CsvParseResult,
+    ) -> tuple[list[PriceCsvRow], list[str]]:
+        """Проверка ссылок и повторов без записи в БД. Общая для импорта и предпросмотра."""
+        product_ids = {
+            row["product_id"]
+            for row in connection.execute("SELECT product_id FROM product WHERE is_active").fetchall()
+        }
+        store_ids = {
+            row["store_id"]
+            for row in connection.execute("SELECT store_id FROM store WHERE is_active").fetchall()
+        }
+        period_ids = {
+            row["period_id"] for row in connection.execute("SELECT period_id FROM period").fetchall()
+        }
+        source_ids = {
+            row["source_id"]
+            for row in connection.execute("SELECT source_id FROM data_source WHERE is_active").fetchall()
+        }
+        valid: list[PriceCsvRow] = []
+        errors = list(parsed.errors)
+        seen: set[tuple[Any, ...]] = set()
+        for item in parsed.rows:
+            row_key = (item.product_id, item.store_id, item.period_id, item.source_id, item.observed_at)
+            if item.product_id not in product_ids:
+                errors.append(f"Строка {item.line_number}: товар {item.product_id} не найден или отключён.")
+                continue
+            if item.store_id not in store_ids:
+                errors.append(f"Строка {item.line_number}: магазин {item.store_id} не найден или отключён.")
+                continue
+            if item.period_id not in period_ids:
+                errors.append(f"Строка {item.line_number}: период {item.period_id} не найден.")
+                continue
+            if item.source_id not in source_ids:
+                errors.append(f"Строка {item.line_number}: источник {item.source_id} не найден или отключён.")
+                continue
+            if row_key in seen:
+                errors.append(f"Строка {item.line_number}: повтор ценового наблюдения в файле.")
+                continue
+            seen.add(row_key)
+            valid.append(item)
+        return valid, errors
+
+    def list_import_mappings(self, user_id: int) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT import_mapping_id, name, delimiter, mapping, created_at
+                FROM import_mapping
+                WHERE user_id = %s
+                ORDER BY name
+                """,
+                (user_id,),
+            ).fetchall()
+
+    def save_import_mapping(self, user_id: int, name: str, delimiter: str, mapping: dict[str, str]) -> int:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO import_mapping (user_id, name, delimiter, mapping)
+                VALUES (%s, %s, %s, %s)
+                ON CONFLICT (user_id, name)
+                DO UPDATE SET delimiter = EXCLUDED.delimiter, mapping = EXCLUDED.mapping
+                RETURNING import_mapping_id
+                """,
+                (user_id, name, delimiter, Jsonb(mapping)),
+            ).fetchone()
+            return int(row["import_mapping_id"])
+
+    def delete_import_mapping(self, user_id: int, mapping_id: int) -> bool:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "DELETE FROM import_mapping WHERE user_id = %s AND import_mapping_id = %s RETURNING 1",
+                (user_id, mapping_id),
+            ).fetchone()
+            return row is not None
+
+    def preview_price_csv(
+        self,
+        file_path: str | Path,
+        mapping: dict[str, str] | None,
+        delimiter: str | None,
+        limit: int = 20,
+    ) -> dict[str, Any]:
+        """Предпросмотр импорта без записи: колонки, первые строки, ошибки. Пункт 1.5 и 3.8 SRS."""
+        with Path(file_path).open("r", encoding="utf-8-sig", newline="") as stream:
+            header_line = stream.readline().rstrip("\r\n")
+        separator = delimiter or (";" if header_line.count(";") >= header_line.count(",") else ",")
+        columns = [name.strip() for name in header_line.split(separator)]
+        parsed = parse_price_csv(file_path, mapping=mapping, delimiter=separator)
+        with self.database.transaction() as connection:
+            valid, errors = self._validate_price_rows(connection, parsed)
+        return {
+            "columns": columns,
+            "total_rows": parsed.total_rows,
+            "valid_rows": len(valid),
+            "error_count": len(errors),
+            "errors": list(errors[:200]),
+            "rows": [
+                {
+                    "line": item.line_number,
+                    "product_id": item.product_id,
+                    "store_id": item.store_id,
+                    "period_id": item.period_id,
+                    "source_id": item.source_id,
+                    "price_value": str(item.price_value),
+                    "observed_at": item.observed_at.isoformat(),
+                    "is_promotional": item.is_promotional,
+                }
+                for item in valid[:limit]
+            ],
+        }
+
     def import_prices(
         self,
         user_id: int,
         import_source_id: int,
         file_path: str | Path,
+        mapping: dict[str, str] | None = None,
+        delimiter: str | None = None,
+        strict: bool = False,
     ) -> tuple[int, int, int, tuple[str, ...]]:
-        parsed: CsvParseResult = parse_price_csv(file_path)
-        errors = list(parsed.errors)
-        inserted_count = 0
+        """Импорт наблюдений.
+
+        strict=False (по умолчанию): корректные строки сохраняются, ошибочные пропускаются.
+        strict=True («всё или ничего»): если есть хоть одна ошибка, ничего не сохраняется,
+        пакет получает статус rolled_back и отчёт об ошибках. Любая ошибка записи откатывает всё.
+        """
+        parsed: CsvParseResult = parse_price_csv(file_path, mapping=mapping, delimiter=delimiter)
+        if parsed.total_rows == 0 and parsed.errors:
+            # Ошибка структуры (нет колонок, неверный разделитель, сопоставление): ничего не начинаем.
+            raise ValueError(" ".join(parsed.errors))
         file_name = Path(file_path).name
+        inserted_count = 0
 
         with self.database.transaction() as connection:
             batch = connection.execute(
@@ -1146,69 +1272,53 @@ class Repository:
                 (user_id, import_source_id, file_name, parsed.total_rows),
             ).fetchone()
             batch_id = batch["import_batch_id"]
+            valid, errors = self._validate_price_rows(connection, parsed)
 
-            product_ids = {
-                row["product_id"]
-                for row in connection.execute(
-                    "SELECT product_id FROM product WHERE is_active"
-                ).fetchall()
-            }
-            store_ids = {
-                row["store_id"]
-                for row in connection.execute(
-                    "SELECT store_id FROM store WHERE is_active"
-                ).fetchall()
-            }
-            period_ids = {
-                row["period_id"]
-                for row in connection.execute("SELECT period_id FROM period").fetchall()
-            }
-            source_ids = {
-                row["source_id"]
-                for row in connection.execute(
-                    "SELECT source_id FROM data_source WHERE is_active"
-                ).fetchall()
-            }
-
-            seen: set[tuple[Any, ...]] = set()
-            for item in parsed.rows:
-                row_key = (
-                    item.product_id,
-                    item.store_id,
-                    item.period_id,
-                    item.source_id,
-                    item.observed_at,
+            if strict and errors:
+                failed_rows = min(len(errors), parsed.total_rows)
+                connection.execute(
+                    """
+                    UPDATE import_batch
+                    SET status = 'rolled_back', rows_loaded = 0, rows_failed = %s,
+                        finished_at = CURRENT_TIMESTAMP
+                    WHERE import_batch_id = %s
+                    """,
+                    (failed_rows, batch_id),
                 )
-                if item.product_id not in product_ids:
-                    errors.append(
-                        f"Строка {item.line_number}: товар {item.product_id} не найден "
-                        "или отключён."
-                    )
-                    continue
-                if item.store_id not in store_ids:
-                    errors.append(
-                        f"Строка {item.line_number}: магазин {item.store_id} не найден "
-                        "или отключён."
-                    )
-                    continue
-                if item.period_id not in period_ids:
-                    errors.append(
-                        f"Строка {item.line_number}: период {item.period_id} не найден."
-                    )
-                    continue
-                if item.source_id not in source_ids:
-                    errors.append(
-                        f"Строка {item.line_number}: источник {item.source_id} не найден "
-                        "или отключён."
-                    )
-                    continue
-                if row_key in seen:
-                    errors.append(
-                        f"Строка {item.line_number}: повтор ценового наблюдения в файле."
-                    )
-                    continue
-                seen.add(row_key)
+                _write_audit(
+                    connection,
+                    user_id,
+                    "import_batch",
+                    batch_id,
+                    "insert",
+                    new_data={
+                        "file_name": file_name,
+                        "status": "rolled_back",
+                        "rows_total": parsed.total_rows,
+                        "rows_loaded": 0,
+                        "rows_failed": len(errors),
+                    },
+                )
+                return batch_id, 0, len(errors), tuple(errors)
 
+            for item in valid:
+                if strict:
+                    # В режиме «всё или ничего» ошибка записи прерывает весь импорт (откат транзакции).
+                    inserted = connection.execute(
+                        """
+                        INSERT INTO price_observation
+                            (product_id, store_id, period_id, source_id,
+                             import_batch_id, price_value, currency,
+                             is_promotional, observed_at)
+                        VALUES (%s, %s, %s, %s, %s, %s, 'RUB', %s, %s)
+                        RETURNING price_id
+                        """,
+                        (item.product_id, item.store_id, item.period_id, item.source_id, batch_id,
+                         item.price_value, item.is_promotional, item.observed_at),
+                    ).fetchone()
+                    self._audit_price_insert(connection, user_id, inserted["price_id"], item, batch_id)
+                    inserted_count += 1
+                    continue
                 try:
                     with connection.transaction():
                         inserted = connection.execute(
@@ -1220,34 +1330,10 @@ class Repository:
                             VALUES (%s, %s, %s, %s, %s, %s, 'RUB', %s, %s)
                             RETURNING price_id
                             """,
-                            (
-                                item.product_id,
-                                item.store_id,
-                                item.period_id,
-                                item.source_id,
-                                batch_id,
-                                item.price_value,
-                                item.is_promotional,
-                                item.observed_at,
-                            ),
+                            (item.product_id, item.store_id, item.period_id, item.source_id, batch_id,
+                             item.price_value, item.is_promotional, item.observed_at),
                         ).fetchone()
-                        _write_audit(
-                            connection,
-                            user_id,
-                            "price_observation",
-                            inserted["price_id"],
-                            "insert",
-                            new_data={
-                                "product_id": item.product_id,
-                                "store_id": item.store_id,
-                                "period_id": item.period_id,
-                                "source_id": item.source_id,
-                                "price_value": str(item.price_value),
-                                "is_promotional": item.is_promotional,
-                                "observed_at": item.observed_at.isoformat(),
-                                "import_batch_id": batch_id,
-                            },
-                        )
+                        self._audit_price_insert(connection, user_id, inserted["price_id"], item, batch_id)
                     inserted_count += 1
                 except psycopg.IntegrityError as error:
                     errors.append(
@@ -1288,6 +1374,26 @@ class Repository:
             )
 
         return batch_id, inserted_count, len(errors), tuple(errors)
+
+    @staticmethod
+    def _audit_price_insert(connection, user_id, price_id, item, batch_id) -> None:
+        _write_audit(
+            connection,
+            user_id,
+            "price_observation",
+            price_id,
+            "insert",
+            new_data={
+                "product_id": item.product_id,
+                "store_id": item.store_id,
+                "period_id": item.period_id,
+                "source_id": item.source_id,
+                "price_value": str(item.price_value),
+                "is_promotional": item.is_promotional,
+                "observed_at": item.observed_at.isoformat(),
+                "import_batch_id": batch_id,
+            },
+        )
 
     def export_prices_format(
         self,

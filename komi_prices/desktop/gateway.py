@@ -306,6 +306,23 @@ class Gateway:
         """Записи журнала работы API от новых к старым. Фильтры применяет сервер."""
         return self.repo.work_log(level, query, limit)
 
+    # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) ----------------------------------------
+
+    def import_preview(self, path, mapping, delimiter):
+        return self.client.import_preview(path, mapping, delimiter)
+
+    def import_apply(self, path, mapping, delimiter, source_id, strict):
+        return self.client.import_apply(path, mapping, delimiter, source_id, strict)
+
+    def import_mappings(self):
+        return self.client.list_import_mappings()
+
+    def save_import_mapping(self, name, delimiter, mapping):
+        return self.client.save_import_mapping(name, delimiter, mapping)
+
+    def delete_import_mapping(self, mapping_id):
+        return self.client.delete_import_mapping(mapping_id)
+
     # ---- двухфакторная защита ----------------------------------------------------------------
 
     def totp_status(self) -> dict[str, Any]:
