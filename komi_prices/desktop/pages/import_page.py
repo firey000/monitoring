@@ -8,7 +8,7 @@ import csv
 import re
 from pathlib import Path
 
-from PySide6.QtWidgets import QFileDialog
+from PySide6.QtWidgets import QFileDialog, QPushButton
 
 from ...api_client import ApiClientError
 from ..dialogs import ConfirmDialog
@@ -21,6 +21,8 @@ STEP_STYLE = {
 }
 REQUIRED_COLUMNS = ('product_id', 'store_id', 'period_id', 'price_value', 'observed_at')
 CHECKED_COLUMNS = REQUIRED_COLUMNS + ('source_id',)
+# Шаблон встроен в код, чтобы работал и в собранном exe (папка data/ в exe не входит).
+PRICES_TEMPLATE_HEADER = 'product_id;store_id;period_id;source_id;price_value;observed_at;is_promotional'
 
 
 class ImportPage(BasePage):
@@ -35,6 +37,31 @@ class ImportPage(BasePage):
         self.w('importButton').clicked.connect(lambda *_: self.confirm_import())
         self.w('historyButton').clicked.connect(lambda *_: self.finish())
         self.w('downloadErrorsButton').clicked.connect(lambda *_: self.save_errors())
+        self._add_template_button()
+
+    def _add_template_button(self):
+        """Кнопка «Скачать шаблон» рядом с выбором файла (в .ui не редактируется, чтобы не менять макет)."""
+        choose = self.w('chooseFileButton')
+        button = QPushButton('Скачать шаблон CSV')
+        button.setObjectName('templateButton')
+        button.clicked.connect(lambda *_: self.save_template())
+        layout = choose.parentWidget().layout() if choose.parentWidget() else None
+        if layout is not None and layout.indexOf(choose) >= 0:
+            layout.insertWidget(layout.indexOf(choose) + 1, button)
+        else:
+            choose.parentWidget().layout().addWidget(button)
+
+    @staticmethod
+    def template_text() -> str:
+        return PRICES_TEMPLATE_HEADER + '\n'
+
+    def save_template(self):
+        path, _ = QFileDialog.getSaveFileName(self, 'Сохранить шаблон', 'prices_template.csv', 'CSV (*.csv)')
+        if not path:
+            return
+        with open(path, 'w', encoding='utf-8-sig', newline='') as file:
+            file.write(self.template_text())
+        self.win.toast('Шаблон сохранён. Заполните строки и загрузите файл.', 'ok')
 
     # ---- шаг 1: выбор и проверка файла -------------------------------------------------------
 
