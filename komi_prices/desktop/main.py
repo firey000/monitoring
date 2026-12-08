@@ -175,6 +175,10 @@ class MainWindow(QMainWindow):
         self.toast_timer.timeout.connect(self.toast_lbl.hide)
 
         QShortcut(QKeySequence('Ctrl+F'), self, activated=self.focus_search)
+        QShortcut(QKeySequence('Ctrl+I'), self, activated=lambda: self.hotkey_open('import'))
+        QShortcut(QKeySequence('Ctrl+E'), self, activated=lambda: self.hotkey_open('export'))
+        QShortcut(QKeySequence('Ctrl+S'), self, activated=self.hotkey_save)
+        QShortcut(QKeySequence('F5'), self, activated=self.hotkey_refresh)
 
         # Служебные страницы, доступные без входа
         for key, cls in (('login', LoginPage), ('forbidden', ForbiddenPage)):
@@ -338,6 +342,26 @@ class MainWindow(QMainWindow):
         super().resizeEvent(e)
         if self.toast_lbl.isVisible():
             self._place_toast()
+
+    # ---- горячие клавиши (таблица в docs/hotkeys.md) ----------------------------------------
+
+    def hotkey_open(self, key):
+        """Ctrl+I и Ctrl+E: открыть раздел, если он есть в меню роли."""
+        if self.user and key in self.session_keys and self.screen != 'login':
+            self.go(key)
+
+    def hotkey_save(self):
+        """Ctrl+S: подтвердить открытую форму (сохранить). Без открытой формы — подсказка."""
+        dlg = getattr(self, 'active_dialog', None)
+        if dlg is not None and dlg.isVisible():
+            dlg.accept()
+        else:
+            self.toast('Сохранять нечего: откройте форму, например «Ввести цену».', 'info')
+
+    def hotkey_refresh(self):
+        """F5: обновить данные текущей страницы."""
+        if self.user and self.screen in self.pages and self.screen != 'login':
+            self.show_page(self.screen)
 
     def focus_search(self):
         if self.stack.currentWidget() is None:
