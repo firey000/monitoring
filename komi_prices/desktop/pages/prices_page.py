@@ -22,6 +22,7 @@ class PricesPage(BasePage):
         self.w('addPriceButton').clicked.connect(lambda *_: self.open_price_form(None))
         table = self.w('table')
         fix_column_width(table, 8, 230)
+        fix_column_width(table, 7, 175)  # «Дата наблюдения»: заголовок и дата не обрезаются
         connect_store_links(table, 2, self.win.show_store_on_map)
 
     def refresh(self):

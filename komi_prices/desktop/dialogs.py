@@ -2,8 +2,8 @@
 
 Списки для выпадающих полей передаются в окно параметрами: диалоги не обращаются к данным сами.
 """
-from datetime import datetime
-from zoneinfo import ZoneInfo
+
+from ..timeutil import moscow_today
 
 from PySide6.QtCore import QDate
 from PySide6.QtWidgets import (
@@ -148,7 +148,7 @@ class PriceDialog(QDialog):
         super().__init__(parent)
         self.setWindowTitle('Изменение цены' if price else 'Новое наблюдение цены')
         self.setMinimumWidth(560)
-        today = datetime.now(ZoneInfo('Europe/Moscow')).date().isoformat()
+        today = moscow_today().isoformat()
         p = price or {'product': products[0][0], 'store': stores[0][0],
                       'price': '', 'promo': False, 'date': f'{today} 12:00:00'}
         form = QFormLayout()

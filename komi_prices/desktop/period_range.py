@@ -3,8 +3,8 @@
 Используется на экранах «Сравнение цен», «История цен» и «Экспорт CSV» вместо длинного списка
 периодов. Варианты «Последние N дней» считаются от сегодняшней даты по Москве.
 """
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, timedelta
+from ..timeutil import moscow_today
 
 from PySide6.QtCore import QDate, Signal
 from PySide6.QtWidgets import QComboBox, QDateEdit, QHBoxLayout, QLabel, QWidget
@@ -22,7 +22,7 @@ UNSET = QDate(2000, 1, 1)
 
 
 def today_moscow() -> date:
-    return datetime.now(ZoneInfo('Europe/Moscow')).date()
+    return moscow_today()
 
 
 class PeriodRange(QWidget):
