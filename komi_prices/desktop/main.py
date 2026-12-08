@@ -147,11 +147,15 @@ class MainWindow(QMainWindow):
         title = QLabel('Мониторинг цен Коми')
         title.setObjectName('title')
         self.top_user = QLabel()
+        twofa = QPushButton('2FA')
+        twofa.setToolTip('Двухфакторная защита входа')
+        twofa.clicked.connect(lambda *_: self.open_totp())
         logout = QPushButton('Выйти')
         logout.clicked.connect(lambda *_: self.logout())
         tl.addWidget(title)
         tl.addStretch()
         tl.addWidget(self.top_user)
+        tl.addWidget(twofa)
         tl.addWidget(logout)
         root.addWidget(self.topbar)
 
@@ -203,6 +207,12 @@ class MainWindow(QMainWindow):
         self.reload()
         self.toast(f'Вход выполнен: {self.user}', 'ok')
         self.go('dashboard', replace=True)
+
+    def open_totp(self):
+        if self.gw is None:
+            return
+        from .totp_dialog import TotpDialog
+        TotpDialog(self, self.gw).exec()
 
     def logout(self):
         if self.gw is not None:

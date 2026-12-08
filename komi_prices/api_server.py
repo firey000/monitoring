@@ -54,6 +54,11 @@ API_PREFIX = "/api/v1"
 class LoginPayload(BaseModel):
     login: str = Field(min_length=1, max_length=60)
     password: str = Field(min_length=1, max_length=256)
+    totp_code: str | None = Field(default=None, max_length=8)
+
+
+class TotpCodePayload(BaseModel):
+    code: str = Field(min_length=6, max_length=8)
 
 
 class RegistrationPayload(LoginPayload):
@@ -571,7 +576,7 @@ def create_app(
     @app.post(f"{API_PREFIX}/auth/login")
     def login(payload: LoginPayload, request: Request) -> dict[str, Any]:
         user, error = get_auth_service(request).authenticate(
-            payload.login, payload.password
+            payload.login, payload.password, payload.totp_code
         )
         if error or user is None:
             logger.warning("Неудачный вход: логин %r, IP %s", _safe_log_text(payload.login), request.client.host if request.client else "-")
@@ -583,6 +588,40 @@ def create_app(
             "expires_in": 8 * 60 * 60,
             "user": _user_payload(user),
         }
+
+    @app.get(f"{API_PREFIX}/auth/totp")
+    def totp_status(request: Request) -> dict[str, Any]:
+        user = current_user(request)
+        return get_auth_service(request).totp_status(user.user_id)
+
+    @app.post(f"{API_PREFIX}/auth/totp/setup")
+    def totp_setup(request: Request) -> dict[str, Any]:
+        """Создаёт ключ 2FA. Ключ показывается один раз в виде QR-кода и текста."""
+        user = current_user(request)
+        result = get_auth_service(request).begin_totp_setup(user)
+        if result is None:
+            raise HTTPException(status_code=409, detail="2FA уже включена. Сначала отключите её.")
+        secret, uri = result
+        logger.info("Создан ключ 2FA: логин %r", _safe_log_text(user.login))
+        return {"secret": secret, "otpauth_uri": uri}
+
+    @app.post(f"{API_PREFIX}/auth/totp/confirm")
+    def totp_confirm(payload: TotpCodePayload, request: Request) -> dict[str, bool]:
+        user = current_user(request)
+        error = get_auth_service(request).confirm_totp(user, payload.code)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        logger.info("2FA включена: логин %r", _safe_log_text(user.login))
+        return {"enabled": True}
+
+    @app.post(f"{API_PREFIX}/auth/totp/disable")
+    def totp_disable(payload: TotpCodePayload, request: Request) -> dict[str, bool]:
+        user = current_user(request)
+        error = get_auth_service(request).disable_totp(user, payload.code)
+        if error:
+            raise HTTPException(status_code=400, detail=error)
+        logger.info("2FA отключена: логин %r", _safe_log_text(user.login))
+        return {"enabled": False}
 
     @app.get(f"{API_PREFIX}/logs")
     def work_log(

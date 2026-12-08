@@ -75,8 +75,9 @@ class Gateway:
     # ---- сеанс ---------------------------------------------------------------------------
 
     @classmethod
-    def login_with(cls, client: ApiClient, login: str, password: str) -> tuple[Gateway | None, str | None]:
-        user, error = client.authenticate(login, password)
+    def login_with(cls, client: ApiClient, login: str, password: str,
+                   totp_code: str | None = None) -> tuple[Gateway | None, str | None]:
+        user, error = client.authenticate(login, password, totp_code)
         if user is None:
             return None, error or "Не удалось войти."
         return cls(client, user.user_id, user.login, user.roles), None
@@ -304,6 +305,20 @@ class Gateway:
     def work_log(self, level: str | None = None, query: str | None = None, limit: int = 200) -> dict[str, Any]:
         """Записи журнала работы API от новых к старым. Фильтры применяет сервер."""
         return self.repo.work_log(level, query, limit)
+
+    # ---- двухфакторная защита ----------------------------------------------------------------
+
+    def totp_status(self) -> dict[str, Any]:
+        return self.client.totp_status()
+
+    def totp_setup(self) -> dict[str, Any]:
+        return self.client.totp_setup()
+
+    def totp_confirm(self, code: str) -> dict[str, Any]:
+        return self.client.totp_confirm(code)
+
+    def totp_disable(self, code: str) -> dict[str, Any]:
+        return self.client.totp_disable(code)
 
     def users(self) -> list[dict[str, Any]]:
         return [

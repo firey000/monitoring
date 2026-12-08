@@ -111,17 +111,28 @@ class ApiClient:
     def check_connection(self) -> None:
         self.request("healthz")
 
-    def authenticate(self, login: str, password: str) -> tuple[User | None, str | None]:
+    def authenticate(self, login: str, password: str, totp_code: str | None = None) -> tuple[User | None, str | None]:
+        body: dict[str, Any] = {"login": login, "password": password}
+        if totp_code:
+            body["totp_code"] = totp_code
         try:
-            payload = self.request(
-                "auth/login",
-                "POST",
-                {"login": login, "password": password},
-            )
+            payload = self.request("auth/login", "POST", body)
         except ApiClientError as error:
             return None, str(error)
         self.access_token = str(payload["access_token"])
         return _user_from_payload(payload), None
+
+    def totp_status(self) -> dict[str, Any]:
+        return self.request("auth/totp")
+
+    def totp_setup(self) -> dict[str, Any]:
+        return self.request("auth/totp/setup", "POST", {})
+
+    def totp_confirm(self, code: str) -> dict[str, Any]:
+        return self.request("auth/totp/confirm", "POST", {"code": code})
+
+    def totp_disable(self, code: str) -> dict[str, Any]:
+        return self.request("auth/totp/disable", "POST", {"code": code})
 
     def register(
         self, login: str, password: str, full_name: str
