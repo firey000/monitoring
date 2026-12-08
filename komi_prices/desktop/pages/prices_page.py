@@ -3,7 +3,7 @@
 Ввод и изменение цен — только администратор и оператор. Запись в журнал аудита делает сервер.
 """
 from ..data import DB
-from ..dialogs import PriceDialog
+from ..dialogs import ConfirmDialog, PriceDialog
 from ..period_range import PeriodRange, replace_widget
 from .base import BasePage, actions, button, fill_combo, filter_table, fill_table, muted, role_can_edit
 
@@ -22,6 +22,7 @@ class PricesPage(BasePage):
 
     def refresh(self):
         can_edit = role_can_edit(self.win.role)
+        is_admin = self.win.role == 'administrator'
         self.w('addPriceButton').setVisible(can_edit)
         fill_combo(self.w('productFilter'), [(p['name'], p['id']) for p in DB['products']],
                    all_label='Все товары')
@@ -49,8 +50,13 @@ class PricesPage(BasePage):
             pd = periods.get(p['period'])
             if pr is None or pd is None:
                 continue
-            cell = actions(button('Изменить', lambda x=p['id']: self.open_price_form(x), 'small')) \
-                if can_edit else muted('—')
+            if can_edit:
+                buttons = [button('Изменить', lambda x=p['id']: self.open_price_form(x), 'small')]
+                if is_admin:
+                    buttons.append(button('Удалить', lambda x=p['id']: self.confirm_delete(x), 'danger'))
+                cell = actions(*buttons)
+            else:
+                cell = muted('—')
             rows.append([p['id'], pr['name'], st['name'], st['district'], pd['name'],
                          f"{p['price']:.2f} ₽", 'акция' if p['promo'] else '', p['date'], cell])
             keys.append(p['id'])
@@ -74,3 +80,19 @@ class PricesPage(BasePage):
             else:
                 self.win.act(lambda: gw.save_price(values), 'Цена сохранена. Запись в журнал аудита')
         return self.open_dialog(dlg, save)
+
+    def confirm_delete(self, pid):
+        p = next((x for x in DB['prices'] if x['id'] == pid), None)
+        if p is None:
+            return
+        name = next((x['name'] for x in DB['products'] if x['id'] == p['product']), '')
+        store = next((x['name'] for x in DB['stores'] if x['id'] == p['store']), '')
+        dlg = ConfirmDialog(self.win, 'Удалить цену?',
+                            f'«{name}», {store}, {p["price"]:.2f} ₽, {p["date"][:10]}.\n'
+                            'Запись будет удалена физически. Действие попадёт в журнал аудита.',
+                            'Удалить', danger=True)
+        gw = self.win.gw
+
+        def do():
+            self.win.act(lambda: gw.delete_price(pid), 'Цена удалена. Запись в журнал аудита')
+        return self.open_dialog(dlg, do)

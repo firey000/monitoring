@@ -197,6 +197,10 @@ class Gateway:
         }
         return int(self.repo.save_price(self.user_id, payload, price_id))
 
+    def delete_price(self, price_id: int) -> None:
+        """Физическое удаление наблюдения. Право и запись в аудит проверяет сервер."""
+        self.repo.delete_price(self.user_id, price_id)
+
     def comparisons(self, product_id: int | None, district_id: int | None,
                     date_from=None, date_to=None) -> list[dict[str, Any]]:
         rows = self.repo.comparisons(product_id=product_id, district_id=district_id,
