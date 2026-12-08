@@ -1,8 +1,9 @@
 -- Миграция для баз, созданных по ранним версиям схемы (до OpenStreetMap Nominatim).
 -- 1. Добавляет недостающие индексы.
--- 2. Магазины, созданные через 2ГИС, переносятся на ручной источник, чтобы сохранить
---    историю цен. Внешние идентификаторы 2ГИС очищаются.
--- 3. Источники 2ГИС удаляются.
+-- 2. Магазины из устаревших источников типа gis переносятся на ручной источник,
+--    чтобы сохранить историю цен. Внешние идентификаторы этих источников очищаются.
+-- 3. Устаревшие источники типа gis удаляются. Действующие источники: OpenStreetMap Nominatim
+--    и Geoapify Places (см. список ниже).
 -- Запуск: psql -h 127.0.0.1 -U postgres -d price_monitoring -v ON_ERROR_STOP=1 -f sql/003_upgrade_existing_db.sql
 -- Миграция выполняется в одной транзакции: при ошибке ничего не меняется.
 
@@ -11,15 +12,11 @@ BEGIN;
 CREATE INDEX IF NOT EXISTS idx_import_batch_started_at ON import_batch (started_at);
 CREATE INDEX IF NOT EXISTS idx_price_observation_source_id ON price_observation (source_id);
 
+-- Устаревшие источники: тип gis, которого нет в текущем списке действующих.
 CREATE TEMP TABLE legacy_gis_source ON COMMIT DROP AS
 SELECT source_id FROM data_source
-WHERE name IN (
-    '2GIS',
-    '2GIS Catalog API',
-    'Каталог магазинов 2ГИС',
-    'Архив: 2ГИС (источник отключён)',
-    'Архив: 2GIS (отключён)'
-);
+WHERE source_type = 'gis'
+  AND name NOT IN ('OpenStreetMap Nominatim', 'Geoapify Places');
 
 DO $$
 DECLARE
