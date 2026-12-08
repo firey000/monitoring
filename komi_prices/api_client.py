@@ -250,6 +250,29 @@ class ApiClient:
             except ValueError:
                 return 0
 
+    # ---- выгрузки с прогрессом (пункт 1.6 SRS) ----------------------------------------------
+
+    def export_preview(self, filters: dict[str, Any], columns: str, limit: int = 20) -> list[dict[str, Any]]:
+        """Первые строки наблюдений по тем же фильтрам и колонкам, что и выгрузка."""
+        values = {key: _json_default(value) if isinstance(value, (date, datetime, Decimal)) else value
+                  for key, value in filters.items() if value not in (None, "")}
+        values.update({"columns": columns, "limit": limit})
+        with self._open("exports/prices/json?" + urlencode(values), "GET", timeout=60) as response:
+            return json.loads(response.read().decode("utf-8"))
+
+    def create_export_job(self, payload: dict[str, Any]) -> dict[str, Any]:
+        return self.post_json("exports/jobs", payload)
+
+    def export_job_status(self, job_id: int) -> dict[str, Any]:
+        return self.request(f"exports/jobs/{int(job_id)}")
+
+    def download_export_job(self, job_id: int, file_path: str | Path) -> None:
+        with self._open(f"exports/jobs/{int(job_id)}/file", "GET", timeout=120) as response:
+            content = response.read(60_000_000)
+            if len(content) >= 60_000_000:
+                raise ApiClientError("Выгрузка превышает допустимый размер файла.")
+            Path(file_path).write_bytes(content)
+
     def download_csv(
         self, file_path: str | Path, filters: dict[str, Any] | None = None
     ) -> int:

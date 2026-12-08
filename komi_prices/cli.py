@@ -271,6 +271,15 @@ def main() -> None:
     csv_products.add_argument("path", help="путь к CSV-файлу")
     reset = commands.add_parser("reset-password", help="сменить пароль")
     reset.add_argument("login", help="логин существующего пользователя")
+    commands.add_parser("migrate-status", help="показать версии схемы и применённость миграций")
+    commands.add_parser("migrate", help="применить недостающие миграции (sql/)")
+    down = commands.add_parser("migrate-down", help="откатить миграции новее указанной версии (sql/down/)")
+    down.add_argument("version", type=int, help="версия, до которой откатить (например 6)")
+    commands.add_parser("backup-full", help="полная копия базы (pg_dump) в KOMI_BACKUP_DIR или backups/")
+    diff = commands.add_parser("backup-diff", help="дифференциальная копия относительно полной")
+    diff.add_argument("base", help="файл манифеста полной копии (full_*.json)")
+    verify = commands.add_parser("backup-verify", help="проверить копию: контрольная сумма и восстановление")
+    verify.add_argument("manifest", help="файл манифеста копии (full_*.json)")
     args = parser.parse_args()
 
     if args.command == "db-check":
@@ -287,6 +296,52 @@ def main() -> None:
         import_stores_csv(args.login, args.path)
     elif args.command == "import-geo-stores":
         import_geo_stores(args.login)
+    elif args.command in ("migrate-status", "migrate", "migrate-down"):
+        run_migrations(args.command, getattr(args, "version", None))
+    elif args.command in ("backup-full", "backup-diff", "backup-verify"):
+        run_backup(args)
+
+
+def run_migrations(command: str, version: int | None) -> None:
+    from . import migrate
+
+    dsn = database_url()
+    if command == "migrate-status":
+        for item in migrate.status(dsn):
+            mark = "применена" if item["applied"] else "не применена"
+            if item["changed"]:
+                mark += ", ФАЙЛ ИЗМЕНЁН ПОСЛЕ ПРИМЕНЕНИЯ"
+            print(f'{item["version"]:03d} {item["name"]}: {mark}')
+    elif command == "migrate":
+        applied = migrate.up(dsn)
+        print("Применено версий: " + (", ".join(map(str, applied)) if applied else "нет, схема актуальна"))
+    else:
+        rolled = migrate.down_to(dsn, version)
+        print("Откачено версий: " + (", ".join(map(str, rolled)) if rolled else "нет"))
+
+
+def run_backup(args) -> None:
+    import json
+    from pathlib import Path
+
+    from . import backup
+
+    dsn = database_url()
+    if args.command == "backup-full":
+        manifest = backup.full_backup(dsn)
+        print(f"Полная копия: {manifest['file']} ({manifest['size']} байт)")
+    elif args.command == "backup-diff":
+        base = json.loads(Path(args.base).read_text(encoding="utf-8"))
+        manifest = backup.differential_backup(dsn, base, Path(args.base).parent)
+        print(f"Дифференциальная копия: {manifest['file']} ({manifest['size']} байт)")
+    else:
+        manifest = json.loads(Path(args.manifest).read_text(encoding="utf-8"))
+        result = backup.verify_full(dsn, manifest, Path(args.manifest).parent)
+        if result["ok"]:
+            print("Копия проверена: восстанавливается, счётчики совпадают.")
+        else:
+            print("Проверка не пройдена: " + "; ".join(result["problems"]))
+            raise SystemExit(1)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,24 @@
+-- Откат 007: возвращает VARCHAR-колонки и CHECK-ограничения из 001/006.
+DROP INDEX IF EXISTS idx_export_job_user_created;
+DROP TABLE IF EXISTS export_job;
+DROP TABLE IF EXISTS app_setting;
+ALTER TABLE import_batch ALTER COLUMN status TYPE VARCHAR(30) USING status::text;
+ALTER TABLE import_batch ALTER COLUMN file_type TYPE VARCHAR(10) USING file_type::text;
+ALTER TABLE audit_log ALTER COLUMN action_type TYPE VARCHAR(20) USING action_type::text;
+ALTER TABLE api_cache ALTER COLUMN status TYPE VARCHAR(20) USING status::text;
+ALTER TABLE data_source ALTER COLUMN source_type TYPE VARCHAR(30) USING source_type::text;
+ALTER TABLE report ALTER COLUMN report_type TYPE VARCHAR(30) USING report_type::text;
+DROP TYPE IF EXISTS job_status;
+DROP TYPE IF EXISTS export_format;
+DROP TYPE IF EXISTS report_kind;
+DROP TYPE IF EXISTS source_kind;
+DROP TYPE IF EXISTS cache_status;
+DROP TYPE IF EXISTS audit_action;
+DROP TYPE IF EXISTS file_kind;
+DROP TYPE IF EXISTS import_status;
+ALTER TABLE import_batch ADD CONSTRAINT chk_import_batch_status CHECK (status IN ('started', 'completed', 'completed_with_errors', 'failed', 'rolled_back'));
+ALTER TABLE import_batch ADD CONSTRAINT chk_import_batch_file_type CHECK (file_type IN ('csv', 'xlsx', 'json'));
+ALTER TABLE audit_log ADD CONSTRAINT chk_audit_log_action_type CHECK (action_type IN ('login', 'insert', 'update', 'delete', 'logout'));
+ALTER TABLE api_cache ADD CONSTRAINT chk_api_cache_status CHECK (status IN ('success', 'error', 'expired'));
+ALTER TABLE data_source ADD CONSTRAINT chk_data_source_type CHECK (source_type IN ('rosstat', 'marketplace', 'gis', 'manual'));
+ALTER TABLE report ADD CONSTRAINT chk_report_type CHECK (report_type IN ('comparison', 'dynamics', 'district_summary'));

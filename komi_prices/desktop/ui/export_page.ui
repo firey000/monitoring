@@ -1,7 +1,42 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <ui version="4.0">
  <class>ExportPage</class>
- <widget class="QWidget" name="ExportPage"><layout class="QVBoxLayout" name="verticalLayout75"><item><widget class="QLabel" name="crumbLabel"><property name="text"><string>Наблюдения › Экспорт CSV</string></property><property name="styleSheet"><string>QLabel#crumbLabel{color:#6b7785;font-size:12px;}</string></property></widget></item><item><widget class="QLabel" name="titleLabel"><property name="text"><string>Экспорт CSV</string></property><property name="styleSheet"><string>QLabel#titleLabel{font-size:20px;font-weight:700;}</string></property></widget></item><item><widget class="QFrame" name="panel"><property name="frameShape"><enum>QFrame::Shape::StyledPanel</enum></property><property name="styleSheet"><string>QFrame#panel{background:#ffffff;border:1px solid #d5dce4;border-radius:6px;padding:12px;}</string></property><layout class="QVBoxLayout" name="verticalLayout73"><item><layout class="QHBoxLayout" name="horizontalLayout70"><item><widget class="QLabel" name="entityCaption"><property name="text"><string>Что экспортировать</string></property></widget></item><item><widget class="QComboBox" name="entityCombo"></widget></item><item><widget class="QLabel" name="periodCaption"><property name="text"><string>Период</string></property></widget></item><item><widget class="QComboBox" name="periodCombo"></widget></item><item><widget class="QLabel" name="separatorCaption"><property name="text"><string>Разделитель</string></property></widget></item><item><widget class="QComboBox" name="separatorCombo"><item><property name="text"><string>;</string></property></item><item><property name="text"><string>,</string></property></item></widget></item><item><spacer name="spacer69"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Policy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item></layout></item><item><widget class="QLabel" name="noteLabel"><property name="text"><string>Экспорт учитывает текущие фильтры.</string></property><property name="styleSheet"><string>QLabel#noteLabel{color:#6b7785;font-size:12px;}</string></property></widget></item><item><layout class="QHBoxLayout" name="horizontalLayout72"><item><widget class="QPushButton" name="exportButton"><property name="text"><string>Сформировать CSV</string></property><property name="styleSheet"><string>QPushButton#exportButton{background:#1f6feb;border:1px solid #1f6feb;color:#ffffff;padding:6px 14px;border-radius:4px;}</string></property></widget></item><item><spacer name="spacer71"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Policy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item></layout></item></layout></widget></item><item><spacer name="spacer74"><property name="orientation"><enum>Qt::Orientation::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Policy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property></spacer></item></layout></widget>
+ <widget class="QWidget" name="ExportPage">
+  <layout class="QVBoxLayout" name="rootLayout">
+   <item><widget class="QLabel" name="crumbLabel"><property name="text"><string>Наблюдения › Экспорт</string></property><property name="styleSheet"><string>QLabel#crumbLabel{color:#6b7785;font-size:12px;}</string></property></widget></item>
+   <item><widget class="QLabel" name="titleLabel"><property name="text"><string>Экспорт данных</string></property><property name="styleSheet"><string>QLabel#titleLabel{font-size:20px;font-weight:700;}</string></property></widget></item>
+   <item>
+    <layout class="QHBoxLayout" name="stepRow">
+     <item><widget class="QLabel" name="step1Label"><property name="text"><string>1. Набор и формат</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property></widget></item>
+     <item><widget class="QLabel" name="step2Label"><property name="text"><string>2. Колонки и период</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property></widget></item>
+     <item><widget class="QLabel" name="step3Label"><property name="text"><string>3. Предпросмотр</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property></widget></item>
+     <item><widget class="QLabel" name="step4Label"><property name="text"><string>4. Формирование и файл</string></property><property name="alignment"><set>Qt::AlignmentFlag::AlignCenter</set></property></widget></item>
+    </layout>
+   </item>
+   <item>
+    <widget class="QStackedWidget" name="stepStack">
+     <widget class="QWidget" name="step1Page"><layout class="QVBoxLayout" name="layoutStep1"/></widget>
+     <widget class="QWidget" name="step2Page"><layout class="QVBoxLayout" name="layoutStep2"/></widget>
+     <widget class="QWidget" name="step3Page"><layout class="QVBoxLayout" name="layoutStep3"/></widget>
+     <widget class="QWidget" name="step4Page"><layout class="QVBoxLayout" name="layoutStep4"/></widget>
+    </widget>
+   </item>
+   <item>
+    <widget class="QLabel" name="noteLabel"><property name="text"><string>Файлы формирует сервер. Большие выгрузки идут в фоне с индикатором прогресса.</string></property><property name="styleSheet"><string>QLabel#noteLabel{color:#6b7785;font-size:12px;}</string></property></widget>
+   </item>
+   <item>
+    <layout class="QHBoxLayout" name="navRow">
+     <item><widget class="QPushButton" name="backButton"><property name="text"><string>Назад</string></property></widget></item>
+     <item><spacer name="spacerNav"><property name="orientation"><enum>Qt::Orientation::Horizontal</enum></property><property name="sizeType"><enum>QSizePolicy::Policy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>40</width><height>20</height></size></property></spacer></item>
+     <item><widget class="QPushButton" name="nextButton"><property name="text"><string>Далее</string></property></widget></item>
+     <item><widget class="QPushButton" name="startButton"><property name="text"><string>Сформировать</string></property><property name="styleSheet"><string>QPushButton#startButton{background:#1f6feb;border:1px solid #1f6feb;color:#ffffff;padding:6px 14px;border-radius:4px;}</string></property></widget></item>
+     <item><widget class="QPushButton" name="saveResultButton"><property name="text"><string>Сохранить файл</string></property><property name="styleSheet"><string>QPushButton#saveResultButton{background:#1f6feb;border:1px solid #1f6feb;color:#ffffff;padding:6px 14px;border-radius:4px;}</string></property></widget></item>
+     <item><widget class="QPushButton" name="restartButton"><property name="text"><string>Новая выгрузка</string></property></widget></item>
+    </layout>
+   </item>
+   <item><spacer name="spacerBottom"><property name="orientation"><enum>Qt::Orientation::Vertical</enum></property><property name="sizeType"><enum>QSizePolicy::Policy::Expanding</enum></property><property name="sizeHint" stdset="0"><size><width>20</width><height>40</height></size></property></spacer></item>
+  </layout>
+ </widget>
  <resources/>
  <connections/>
 </ui>

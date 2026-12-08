@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import csv
 import io
 
@@ -459,6 +460,18 @@ class ImportApplyPayload(ImportFilePayload):
     strict: bool = False
 
 
+class ExportJobPayload(BaseModel):
+    format: str = Field(default="csv", max_length=10)
+    columns: str = Field(default="", max_length=300)
+    delimiter: str = Field(default=";", max_length=1)
+    related: bool = False
+    search: str = Field(default="", max_length=120)
+    product_id: int | None = None
+    district_id: int | None = None
+    date_from: date | None = None
+    date_to: date | None = None
+
+
 class ImportMappingPayload(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     delimiter: str = Field(default=";", max_length=1)
@@ -498,12 +511,27 @@ def create_app(
     async def lifespan(application: FastAPI):
         if application.state.database is None:
             application.state.database = Database(database_url())
+        scheduler = None
         if application.state.check_database_on_startup:
             application.state.database.check_connection()
             application.state.database.verify_schema()
+            # Миграции применяются при обновлении (2.6 REC); копии по расписанию — если задан KOMI_BACKUP_DIR (2.7).
+            if os.getenv("KOMI_AUTO_MIGRATE", "1") == "1":
+                from . import migrate
+
+                applied = migrate.up(application.state.database.dsn)
+                if applied:
+                    logger.info("Applied schema migrations: %s", applied)
+            from . import backup
+
+            scheduler = backup.scheduler_from_env(application.state.database.dsn)
+            if scheduler is not None:
+                scheduler.start()
         if application.state.token_secret is None:
             application.state.token_secret = api_token_secret()
         yield
+        if scheduler is not None:
+            scheduler.stop()
 
     app = FastAPI(
         title="Мониторинг цен Коми API",
@@ -976,6 +1004,64 @@ def create_app(
                 shutil.rmtree, temporary_directory, ignore_errors=True
             ),
         )
+
+    @app.post(f"{API_PREFIX}/exports/jobs", status_code=202)
+    def create_export_job(request: Request, payload: ExportJobPayload) -> dict[str, Any]:
+        """Фоновая выгрузка наблюдений с прогрессом (1.6 SRS). Ответ 202 — задание в очереди."""
+        user = current_user(request)
+        from . import export_jobs
+        from .export_formats import normalize_columns
+
+        try:
+            selected = normalize_columns(payload.columns)
+            if payload.delimiter not in (";", ","):
+                raise ValueError("Разделитель должен быть «;» или «,».")
+            filters: dict[str, Any] = {
+                "search": payload.search,
+                "product_id": payload.product_id,
+                "district_id": payload.district_id,
+                "date_from": payload.date_from,
+                "date_to": payload.date_to,
+            }
+            job_id = export_jobs.submit(
+                get_repository(request), user.user_id, payload.format, selected, filters,
+                payload.related, payload.delimiter,
+            )
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        return {"job_id": job_id, "status": "queued"}
+
+    @app.get(f"{API_PREFIX}/exports/jobs")
+    def list_export_jobs(request: Request) -> list[dict[str, Any]]:
+        user = current_user(request)
+        return _jsonable(get_repository(request).export_jobs(user.user_id))
+
+    @app.get(f"{API_PREFIX}/exports/jobs/{{job_id}}")
+    def export_job_status(request: Request, job_id: int) -> dict[str, Any]:
+        user = current_user(request)
+        job = get_repository(request).export_job(job_id, user.user_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Задание не найдено.")
+        return _jsonable([job])[0]
+
+    @app.get(f"{API_PREFIX}/exports/jobs/{{job_id}}/file")
+    def export_job_file(request: Request, job_id: int) -> FileResponse:
+        from .export_formats import FORMATS
+
+        user = current_user(request)
+        job = get_repository(request).export_job(job_id, user.user_id)
+        if job is None:
+            raise HTTPException(status_code=404, detail="Задание не найдено.")
+        if job["status"] != "done":
+            raise HTTPException(status_code=409, detail="Выгрузка ещё не готова.")
+        path = Path(job["file_path"] or "")
+        if not path.is_file():
+            raise HTTPException(
+                status_code=410,
+                detail="Срок хранения файла истёк (24 ч). Сформируйте выгрузку заново.",
+            )
+        media = "application/zip" if path.suffix == ".zip" else FORMATS[job["file_format"]]
+        return FileResponse(path, media_type=media, filename=job["file_name"])
 
     @app.get(f"{API_PREFIX}/exports/{{dataset}}.csv")
     def export_dataset(request: Request, dataset: str) -> Response:

@@ -24,6 +24,14 @@ REQUIRED_TABLES = {
 }
 
 
+ISOLATION_LEVELS = {
+    "read committed": psycopg.IsolationLevel.READ_COMMITTED,
+    "repeatable read": psycopg.IsolationLevel.REPEATABLE_READ,
+    "serializable": psycopg.IsolationLevel.SERIALIZABLE,
+}
+SERIALIZATION_RETRIES = 3
+
+
 class Database:
     """Small PostgreSQL connection helper; every write uses a transaction."""
 
@@ -31,9 +39,12 @@ class Database:
         self.dsn = dsn
 
     @contextmanager
-    def transaction(self) -> Iterator[psycopg.Connection]:
+    def transaction(self, isolation: str | None = None) -> Iterator[psycopg.Connection]:
+        """Транзакция. isolation: None (READ COMMITTED по умолчанию), 'repeatable read' или 'serializable' (пункт 2.5 SRS)."""
         connection = psycopg.connect(self.dsn, row_factory=dict_row)
         try:
+            if isolation is not None:
+                connection.isolation_level = ISOLATION_LEVELS[isolation]
             with connection.transaction():
                 yield connection
         finally:

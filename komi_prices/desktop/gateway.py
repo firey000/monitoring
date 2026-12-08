@@ -372,6 +372,20 @@ class Gateway:
             "delimiter": delimiter,
         })
 
+    def export_preview(self, filters: dict, columns: str, limit: int = 20):
+        return self.client.export_preview(filters, columns, limit)
+
+    def start_export_job(self, file_format: str, columns: str, filters: dict, related: bool, delimiter: str):
+        payload = {"format": file_format, "columns": columns, "delimiter": delimiter, "related": related}
+        payload.update({key: value for key, value in filters.items() if value not in (None, "")})
+        return self.client.create_export_job(payload)
+
+    def export_job_status(self, job_id: int):
+        return self.client.export_job_status(job_id)
+
+    def download_export_job(self, job_id: int, path: str | Path) -> None:
+        self.client.download_export_job(job_id, path)
+
     def export_prices(self, path: str | Path) -> int:
         """Серверная выгрузка наблюдений цен (до 2000 строк). Период и разделитель — на клиенте."""
         return self.client.download_csv(path, {"limit": 2000})

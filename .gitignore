@@ -8,3 +8,4 @@ dist/
 build/
 .venv-client/
 *.spec
+data/exports/

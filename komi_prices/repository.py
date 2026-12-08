@@ -11,7 +11,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from .csv_import import CsvParseResult, PriceCsvRow, parse_price_csv
-from .database import Database
+from .database import SERIALIZATION_RETRIES, Database
 
 
 def _write_audit(
@@ -103,6 +103,61 @@ def _ensure_default_periods(connection: psycopg.Connection, today: date) -> None
                 """,
                 rows,
             )
+
+
+PRICE_SELECT = """
+    observation.price_id,
+    observation.product_id,
+    observation.store_id,
+    observation.period_id,
+    observation.source_id,
+    observation.price_value,
+    observation.currency,
+    observation.is_promotional,
+    observation.observed_at,
+    product.name AS product_name,
+    store.name AS store_name,
+    district.name AS district_name,
+    data_source.name AS source_name,
+    period.label AS period_label
+"""
+PRICE_FROM = """
+FROM price_observation AS observation
+JOIN product ON product.product_id = observation.product_id
+JOIN store ON store.store_id = observation.store_id
+JOIN district ON district.district_id = store.district_id
+JOIN data_source ON data_source.source_id = observation.source_id
+JOIN period ON period.period_id = observation.period_id
+"""
+
+
+def _price_conditions(
+    search: str = "",
+    product_id: int | None = None,
+    district_id: int | None = None,
+    date_from: date | None = None,
+    date_to: date | None = None,
+) -> tuple[list[str], list[Any]]:
+    """Условия фильтра наблюдений цен; общие для списка, выгрузки и предпросмотра."""
+    conditions: list[str] = []
+    parameters: list[Any] = []
+    if search.strip():
+        conditions.append("(product.name ILIKE %s OR store.name ILIKE %s OR district.name ILIKE %s)")
+        term = f"%{search.strip()}%"
+        parameters.extend((term, term, term))
+    if product_id:
+        conditions.append("observation.product_id = %s")
+        parameters.append(product_id)
+    if district_id:
+        conditions.append("store.district_id = %s")
+        parameters.append(district_id)
+    if date_from:
+        conditions.append("period.date_to >= %s")
+        parameters.append(date_from)
+    if date_to:
+        conditions.append("period.date_from <= %s")
+        parameters.append(date_to)
+    return conditions, parameters
 
 
 class Repository:
@@ -707,58 +762,150 @@ class Repository:
         date_to: date | None = None,
         limit: int = 500,
     ) -> list[dict[str, Any]]:
-        conditions: list[str] = []
-        parameters: list[Any] = []
-        if search.strip():
-            conditions.append(
-                "(product.name ILIKE %s OR store.name ILIKE %s "
-                "OR district.name ILIKE %s)"
-            )
-            term = f"%{search.strip()}%"
-            parameters.extend((term, term, term))
-        if product_id:
-            conditions.append("observation.product_id = %s")
-            parameters.append(product_id)
-        if district_id:
-            conditions.append("store.district_id = %s")
-            parameters.append(district_id)
-        if date_from:
-            conditions.append("period.date_to >= %s")
-            parameters.append(date_from)
-        if date_to:
-            conditions.append("period.date_from <= %s")
-            parameters.append(date_to)
-
+        conditions, parameters = _price_conditions(search, product_id, district_id, date_from, date_to)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         parameters.append(limit)
         query = f"""
-            SELECT
-                observation.price_id,
-                observation.product_id,
-                observation.store_id,
-                observation.period_id,
-                observation.source_id,
-                observation.price_value,
-                observation.currency,
-                observation.is_promotional,
-                observation.observed_at,
-                product.name AS product_name,
-                store.name AS store_name,
-                district.name AS district_name,
-                data_source.name AS source_name,
-                period.label AS period_label
-            FROM price_observation AS observation
-            JOIN product ON product.product_id = observation.product_id
-            JOIN store ON store.store_id = observation.store_id
-            JOIN district ON district.district_id = store.district_id
-            JOIN data_source ON data_source.source_id = observation.source_id
-            JOIN period ON period.period_id = observation.period_id
+            SELECT {PRICE_SELECT}
+            {PRICE_FROM}
             {where}
             ORDER BY observation.observed_at DESC, observation.price_id DESC
             LIMIT %s
         """
         with self.database.transaction() as connection:
             return connection.execute(query, parameters).fetchall()
+
+    def export_snapshot(
+        self,
+        filters: dict[str, Any],
+        related: bool = False,
+        progress: Any = None,
+        max_rows: int = 100_000,
+        batch_size: int = 2000,
+    ) -> tuple[list[dict[str, Any]], dict[str, list[dict[str, Any]]] | None]:
+        """Наблюдения по фильтру и (по желанию) связанные сущности — в одном снимке REPEATABLE READ (пункт 2.5).
+
+        Строки читаются пакетами по price_id; progress(done, total) вызывается после каждого пакета.
+        """
+        conditions, parameters = _price_conditions(**filters)
+        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        with self.database.transaction(isolation="repeatable read") as connection:
+            total = connection.execute(
+                f"SELECT count(*) AS n {PRICE_FROM} {where}", parameters
+            ).fetchone()["n"]
+            if total > max_rows:
+                raise ValueError(f"Выгрузка ограничена {max_rows} строками. Сейчас по фильтру: {total}. Сузьте период.")
+            rows: list[dict[str, Any]] = []
+            last_id: int | None = None
+            while True:
+                batch_conditions = conditions + (["observation.price_id < %s"] if last_id else [])
+                batch_where = f"WHERE {' AND '.join(batch_conditions)}" if batch_conditions else ""
+                batch_parameters = parameters + ([last_id] if last_id else []) + [batch_size]
+                batch = connection.execute(
+                    f"""SELECT {PRICE_SELECT} {PRICE_FROM} {batch_where}
+                        ORDER BY observation.price_id DESC LIMIT %s""",
+                    batch_parameters,
+                ).fetchall()
+                if not batch:
+                    break
+                rows.extend(batch)
+                last_id = batch[-1]["price_id"]
+                if progress is not None:
+                    progress(len(rows), total)
+            if not related:
+                return rows, None
+            return rows, self._related_tables(connection, rows)
+
+    @staticmethod
+    def _related_tables(connection, rows: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
+        def ids(key: str) -> list[int]:
+            return sorted({row[key] for row in rows if row.get(key) is not None})
+
+        product_ids, store_ids, source_ids, period_ids = ids("product_id"), ids("store_id"), ids("source_id"), ids("period_id")
+        if store_ids:
+            store_rows = connection.execute(
+                """SELECT store_id, name, address, district_id, source_id, latitude, longitude, is_active
+                   FROM store WHERE store_id = ANY(%s) ORDER BY store_id""",
+                (store_ids,),
+            ).fetchall()
+            district_ids = sorted({r["district_id"] for r in store_rows})
+        else:
+            store_rows, district_ids = [], []
+
+        def fetch(sql: str, values: list[int]) -> list[dict[str, Any]]:
+            if not values:
+                return []
+            return connection.execute(sql, (values,)).fetchall()
+
+        return {
+            "products": fetch("""SELECT product_id, name, category, unit, rosstat_code, is_active
+                                 FROM product WHERE product_id = ANY(%s) ORDER BY product_id""", product_ids),
+            "stores": store_rows,
+            "districts": fetch("""SELECT district_id, name, district_type
+                                  FROM district WHERE district_id = ANY(%s) ORDER BY district_id""", district_ids),
+            "periods": fetch("""SELECT period_id, label, period_type, date_from, date_to
+                                FROM period WHERE period_id = ANY(%s) ORDER BY period_id""", period_ids),
+            "sources": fetch("""SELECT source_id, name, source_type
+                                FROM data_source WHERE source_id = ANY(%s) ORDER BY source_id""", source_ids),
+        }
+
+    def create_export_job(self, user_id: int, file_format: str, parameters: dict[str, Any]) -> int:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                INSERT INTO export_job (user_id, file_format, parameters)
+                VALUES (%s, %s::export_format, %s)
+                RETURNING job_id
+                """,
+                (user_id, file_format, Jsonb(parameters)),
+            ).fetchone()
+            return row["job_id"]
+
+    _JOB_FIELDS = {"status", "progress", "file_path", "file_name", "row_count", "error_message", "finished_at"}
+
+    def update_export_job(self, job_id: int, **fields: Any) -> None:
+        unknown = set(fields) - self._JOB_FIELDS
+        if unknown:
+            raise ValueError("Неизвестные поля задания: " + ", ".join(sorted(unknown)))
+        assignments = []
+        values: list[Any] = []
+        for name, value in fields.items():
+            cast = "::job_status" if name == "status" else ""
+            assignments.append(f"{name} = %s{cast}")
+            values.append(value)
+        if not assignments:
+            return
+        values.append(job_id)
+        with self.database.transaction() as connection:
+            connection.execute(
+                f"UPDATE export_job SET {', '.join(assignments)} WHERE job_id = %s", values
+            )
+
+    def export_job(self, job_id: int, user_id: int) -> dict[str, Any] | None:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT job_id, file_format::text AS file_format, status::text AS status, progress,
+                       file_path, file_name, row_count, error_message, created_at, finished_at
+                FROM export_job
+                WHERE job_id = %s AND user_id = %s
+                """,
+                (job_id, user_id),
+            ).fetchone()
+
+    def export_jobs(self, user_id: int, limit: int = 20) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT job_id, file_format::text AS file_format, status::text AS status, progress,
+                       file_name, row_count, error_message, created_at, finished_at
+                FROM export_job
+                WHERE user_id = %s
+                ORDER BY created_at DESC, job_id DESC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            ).fetchall()
 
     def price(self, price_id: int) -> dict[str, Any] | None:
         with self.database.transaction() as connection:
@@ -933,7 +1080,6 @@ class Repository:
         date_to: date | None = None,
     ) -> int:
         parameters = {
-            "product_id": product_id,
             "district_id": district_id,
             "date_from": date_from.isoformat() if date_from else None,
             "date_to": date_to.isoformat() if date_to else None,
@@ -950,6 +1096,11 @@ class Repository:
                 """,
                 (user_id, period_id, name, Jsonb(parameters)),
             ).fetchone()
+            if product_id:
+                connection.execute(
+                    "INSERT INTO report_product (report_id, product_id) VALUES (%s, %s)",
+                    (row["report_id"], product_id),
+                )
             _write_audit(
                 connection,
                 user_id,
@@ -1016,7 +1167,8 @@ class Repository:
                 """
                 SELECT report.report_id, report.name, report.report_type,
                        report.created_at, report.period_id,
-                       (report.parameters->>'product_id')::bigint AS product_id,
+                       (SELECT min(link.product_id) FROM report_product AS link
+                        WHERE link.report_id = report.report_id) AS product_id,
                        (report.parameters->>'district_id')::bigint AS district_id,
                        period.label AS period_label,
                        report.parameters->>'date_from' AS date_from,
@@ -1247,12 +1399,33 @@ class Repository:
         delimiter: str | None = None,
         strict: bool = False,
     ) -> tuple[int, int, int, tuple[str, ...]]:
-        """Импорт наблюдений.
+        """Импорт наблюдений в транзакции SERIALIZABLE (пункт 2.5 SRS).
 
+        При конфликте сериализации (параллельный импорт тех же строк) импорт повторяется целиком,
+        до SERIALIZATION_RETRIES попыток: частичной записи не бывает.
         strict=False (по умолчанию): корректные строки сохраняются, ошибочные пропускаются.
         strict=True («всё или ничего»): если есть хоть одна ошибка, ничего не сохраняется,
         пакет получает статус rolled_back и отчёт об ошибках. Любая ошибка записи откатывает всё.
         """
+        last_error: Exception | None = None
+        for _attempt in range(SERIALIZATION_RETRIES):
+            try:
+                return self._import_prices_once(user_id, import_source_id, file_path, mapping, delimiter, strict)
+            except psycopg.errors.SerializationFailure as error:
+                last_error = error
+        raise RuntimeError(
+            "Импорт не выполнен: данные одновременно изменялись другим процессом. Повторите импорт."
+        ) from last_error
+
+    def _import_prices_once(
+        self,
+        user_id: int,
+        import_source_id: int,
+        file_path: str | Path,
+        mapping: dict[str, str] | None = None,
+        delimiter: str | None = None,
+        strict: bool = False,
+    ) -> tuple[int, int, int, tuple[str, ...]]:
         parsed: CsvParseResult = parse_price_csv(file_path, mapping=mapping, delimiter=delimiter)
         if parsed.total_rows == 0 and parsed.errors:
             # Ошибка структуры (нет колонок, неверный разделитель, сопоставление): ничего не начинаем.
@@ -1260,7 +1433,7 @@ class Repository:
         file_name = Path(file_path).name
         inserted_count = 0
 
-        with self.database.transaction() as connection:
+        with self.database.transaction(isolation="serializable") as connection:
             batch = connection.execute(
                 """
                 INSERT INTO import_batch
@@ -1335,11 +1508,10 @@ class Repository:
                         ).fetchone()
                         self._audit_price_insert(connection, user_id, inserted["price_id"], item, batch_id)
                     inserted_count += 1
-                except psycopg.IntegrityError as error:
-                    errors.append(
-                        f"Строка {item.line_number}: запись не прошла проверку БД "
-                        f"({error.__class__.__name__})."
-                    )
+                except psycopg.Error as error:
+                    # Ограничения и триггеры БД (2.8): текст причины берём из БД, строка уходит в отчёт.
+                    reason = error.diag.message_primary or error.__class__.__name__
+                    errors.append(f"Строка {item.line_number}: запись не прошла проверку БД ({reason}).")
 
             status = (
                 "completed"
