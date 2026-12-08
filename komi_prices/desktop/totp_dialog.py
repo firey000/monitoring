@@ -43,6 +43,7 @@ class TotpDialog(QDialog):
         self.setWindowTitle('Двухфакторная защита входа')
         self.setMinimumWidth(460)
         self._state = 'none'
+        self._awaiting_code = False  # QR показан в этой сессии диалога, ждём код
         layout = QVBoxLayout(self)
 
         self.infoLabel = QLabel()
@@ -101,6 +102,7 @@ class TotpDialog(QDialog):
         self.secretEdit.hide()
         self.codeEdit.clear()
         self._state = 'enabled' if status.get('enabled') else ('pending' if status.get('pending') else 'none')
+        self._awaiting_code = False
         if status.get('enabled'):
             self.infoLabel.setText(
                 'Двухфакторная защита включена. При входе нужен код из приложения-аутентификатора.\n'
@@ -110,8 +112,8 @@ class TotpDialog(QDialog):
             self.primaryButton.show()
         elif status.get('pending'):
             self.infoLabel.setText(
-                'Ключ создан, но ещё не подтверждён. Откройте приложение-аутентификатор, '
-                'отсканируйте QR-код (или создайте ключ заново) и введите код.')
+                'Ключ создан, но ещё не подтверждён. Нажмите «Создать новый ключ»: '
+                'QR-код будет показан заново, и старый ключ перестанет работать.')
             self.primaryButton.setText('Создать новый ключ')
             self.primaryButton.show()
             self.codeEdit.show()
@@ -141,17 +143,22 @@ class TotpDialog(QDialog):
         try:
             if self._state == 'enabled':
                 self._disable()
-            elif self._state == 'pending':
+            elif self._awaiting_code:
                 self._confirm()
             else:
                 self._create()
         except ApiClientError as error:
             self._error(str(error))
+        except Exception as error:  # ошибка QR или библиотеки не должна молча глотаться
+            self._error(f'Не удалось показать QR-код: {error}. Проверьте установку пакета qrcode.')
 
     def _create(self) -> None:
+        # Ключ создаётся на сервере, затем строится QR. Если QR не построился, показывается
+        # ошибка, и можно снова нажать «Создать ключ» (новый ключ заменит прежний).
         result = self.gw.totp_setup()
         self._show_setup(result['secret'], result['otpauth_uri'])
         self._state = 'pending'
+        self._awaiting_code = True
 
     def _confirm(self) -> None:
         code = self.codeEdit.text().strip()
