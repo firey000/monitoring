@@ -4,7 +4,7 @@
 """
 from ..data import DB
 from ..dialogs import StoreDialog
-from .base import BasePage, badge, fill_table, filter_table, row_key
+from .base import BasePage, badge, connect_store_links, fill_table, filter_table, mark_store_links, row_key
 
 
 class StoresPage(BasePage):
@@ -17,6 +17,7 @@ class StoresPage(BasePage):
         self.w('editButton').clicked.connect(lambda *_: self.open_store_form(self.win.sel_store))
         self.w('showMapButton').clicked.connect(lambda *_: self.win.go('map'))
         self.w('table').itemSelectionChanged.connect(self._on_select)
+        connect_store_links(self.w('table'), 1, self.win.show_store_on_map)
 
     def refresh(self):
         adm = self.win.role == 'administrator'
@@ -30,6 +31,7 @@ class StoresPage(BasePage):
             keys.append(s['id'])
         table.blockSignals(True)
         fill_table(table, rows, keys)
+        mark_store_links(table, 1, keys)
         if self.win.sel_store in keys:
             table.selectRow(keys.index(self.win.sel_store))
         table.blockSignals(False)

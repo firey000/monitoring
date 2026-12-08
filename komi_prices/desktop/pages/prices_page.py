@@ -5,7 +5,8 @@
 from ..data import DB
 from ..dialogs import ConfirmDialog, PriceDialog
 from ..period_range import PeriodRange, replace_widget
-from .base import BasePage, actions, button, fill_combo, filter_table, fill_table, muted, role_can_edit
+from .base import (BasePage, actions, button, connect_store_links, fill_combo, fill_table, filter_table,
+                   fix_column_width, mark_store_links, muted, role_can_edit)
 
 
 class PricesPage(BasePage):
@@ -19,6 +20,9 @@ class PricesPage(BasePage):
             self.w(name).currentIndexChanged.connect(lambda _i: self.refresh())
         self.w('searchEdit').textChanged.connect(lambda *_: self._apply_search())
         self.w('addPriceButton').clicked.connect(lambda *_: self.open_price_form(None))
+        table = self.w('table')
+        fix_column_width(table, 8, 230)
+        connect_store_links(table, 2, self.win.show_store_on_map)
 
     def refresh(self):
         can_edit = role_can_edit(self.win.role)
@@ -34,7 +38,7 @@ class PricesPage(BasePage):
         products = {p['id']: p for p in DB['products']}
         stores = {s['id']: s for s in DB['stores']}
         periods = {p['id']: p for p in DB['periods']}
-        rows, keys = [], []
+        rows, keys, store_ids = [], [], []
         for p in DB['prices']:
             if pid is not None and p['product'] != pid:
                 continue
@@ -60,7 +64,9 @@ class PricesPage(BasePage):
             rows.append([p['id'], pr['name'], st['name'], st['district'], pd['name'],
                          f"{p['price']:.2f} ₽", 'акция' if p['promo'] else '', p['date'], cell])
             keys.append(p['id'])
+            store_ids.append(st['id'])
         fill_table(self.w('table'), rows, keys)
+        mark_store_links(self.w('table'), 2, store_ids)
         self._apply_search()
 
     def _apply_search(self):

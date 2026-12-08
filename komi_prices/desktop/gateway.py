@@ -208,6 +208,7 @@ class Gateway:
         return [
             {
                 "store": _text(row["store_name"]),
+                "store_id": int(row["store_id"]),
                 "district": _text(row["district_name"]),
                 "min": float(row["min_price"]),
                 "max": float(row["max_price"]),

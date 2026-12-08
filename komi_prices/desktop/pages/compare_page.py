@@ -13,7 +13,7 @@ from ...api_client import ApiClientError
 from ..data import DB
 from ..dialogs import ReportDialog
 from ..period_range import PeriodRange, replace_widget
-from .base import BasePage, fill_combo, fill_table
+from .base import BasePage, connect_store_links, fill_combo, fill_table, mark_store_links
 
 
 def _district_id(name):
@@ -33,6 +33,7 @@ class ComparePage(BasePage):
         self.period = PeriodRange('Все периоды')
         replace_widget(self.w('periodCombo'), self.period)
         self.w('compareButton').clicked.connect(lambda *_: self.run())
+        connect_store_links(self.w('resultsTable'), 0, self.win.show_store_on_map)
         self.w('saveReportButton').clicked.connect(lambda *_: self.save_report_dialog())
         self.w('exportCsvButton').clicked.connect(lambda *_: self.export_csv())
 
@@ -108,6 +109,7 @@ class ComparePage(BasePage):
         self.w('kpiCountValue').setText(str(c['n']))
         fill_table(self.w('resultsTable'),
                    [[r['store'], r['district'], f"{r['avg']:.2f} ₽"] for r in c['rows']])
+        mark_store_links(self.w('resultsTable'), 0, [r['store_id'] for r in c['rows']])
         self.w('infoLabel').setText(f"Товар: {c['rows'][0]['product_name']} · {_range_text(c)}")
 
     def export_csv(self):

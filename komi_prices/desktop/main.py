@@ -270,6 +270,12 @@ class MainWindow(QMainWindow):
             self.history.append(self.screen)
         self.show_page(key)
 
+    def show_store_on_map(self, sid):
+        """Переход на карту с выбранным магазином (из таблиц по клику на название магазина)."""
+        self.sel_store = sid
+        self.map_district = ''          # все районы, чтобы метка магазина была видна
+        self.go('map')
+
     def back(self):
         if not self.history:
             self.go('dashboard', replace=True)

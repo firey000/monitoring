@@ -2,6 +2,7 @@
 import os
 
 from PySide6.QtCore import QFile, Qt
+from PySide6.QtGui import QColor
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
     QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
@@ -58,6 +59,9 @@ class BasePage(QWidget):
         dlg.accepted.connect(on_ok)
         dlg.open()
         return dlg
+
+
+STORE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
 def fill_table(table, rows, keys=None, row_height=34):
@@ -152,3 +156,37 @@ def fill_combo(combo, items, all_label=None):
     index = combo.findData(previous) if previous is not None else -1
     combo.setCurrentIndex(max(index, 0))
     combo.blockSignals(False)
+
+
+def fix_column_width(table, col, width):
+    """Колонка фиксированной ширины (например, «Действие»): не сжимается, поэтому кнопки не обрезаются."""
+    header = table.horizontalHeader()
+    header.setStretchLastSection(False)
+    header.setSectionResizeMode(col, QHeaderView.ResizeMode.Fixed)
+    header.resizeSection(col, width)
+
+
+def mark_store_links(table, col, store_ids):
+    """Ячейки с названием магазина становятся ссылками: id магазина хранится в ячейке, клик открывает карту."""
+    for r, sid in enumerate(store_ids):
+        item = table.item(r, col)
+        if item is None or sid is None:
+            continue
+        item.setData(STORE_ROLE, sid)
+        item.setForeground(QColor('#1f6feb'))
+        font = item.font()
+        font.setUnderline(True)
+        item.setFont(font)
+        item.setToolTip('Показать магазин на карте')
+
+
+def connect_store_links(table, col, on_store):
+    """Клик по ссылке магазина вызывает on_store(store_id)."""
+    def clicked(row, column):
+        if column != col:
+            return
+        item = table.item(row, column)
+        sid = item.data(STORE_ROLE) if item else None
+        if sid is not None:
+            on_store(sid)
+    table.cellClicked.connect(clicked)
