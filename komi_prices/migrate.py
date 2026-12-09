@@ -64,22 +64,49 @@ def _ensure_table(connection: psycopg.Connection) -> None:
     )
 
 
+# Признак того, что объекты версии уже есть в схеме. Базовая отметка ставится только при выполнении
+# признака: версия без своих объектов (например, после неполного восстановления) применяется заново.
+BASELINE_CHECKS = {
+    1: "to_regclass('user_account') IS NOT NULL",
+    2: "to_regclass('district') IS NOT NULL",
+    3: ("EXISTS (SELECT 1 FROM data_source WHERE name = 'OpenStreetMap Nominatim') "
+        "AND NOT EXISTS (SELECT 1 FROM data_source WHERE source_type = 'gis' "
+        "AND name NOT IN ('OpenStreetMap Nominatim', 'Geoapify Places'))"),
+    4: "to_regclass('idx_price_observation_product_observed') IS NOT NULL",
+    5: ("EXISTS (SELECT 1 FROM information_schema.columns "
+        "WHERE table_schema = current_schema() AND table_name = 'user_account' "
+        "AND column_name = 'totp_secret')"),
+    6: "to_regclass('import_mapping') IS NOT NULL",
+}
+
+
 def _baseline(connection: psycopg.Connection, items: list[Migration]) -> None:
-    """Отмечает уже существующую схему (базы до раннера) как применённую до BASELINE_VERSION."""
+    """Отмечает уже существующую схему (базы до раннера) как применённую до BASELINE_VERSION.
+
+    Версия отмечается только если её признак найден; с первой ненайденной версии отметки
+    прекращаются, и все последующие версии применит up().
+    """
     count = connection.execute("SELECT count(*) AS n FROM schema_migration").fetchone()["n"]
     if count:
         return
     exists = connection.execute(
-        "SELECT to_regclass('public.user_account') IS NOT NULL AS present"
+        "SELECT to_regclass('user_account') IS NOT NULL AS present"
     ).fetchone()["present"]
     if not exists:
         return
     for item in items:
-        if item.version <= BASELINE_VERSION:
-            connection.execute(
-                "INSERT INTO schema_migration (version, name, checksum) VALUES (%s, %s, %s)",
-                (item.version, item.name, item.checksum),
-            )
+        if item.version > BASELINE_VERSION:
+            break
+        check = BASELINE_CHECKS.get(item.version)
+        if check is None:
+            break
+        present = connection.execute(f"SELECT {check} AS ok").fetchone()["ok"]
+        if not present:
+            break
+        connection.execute(
+            "INSERT INTO schema_migration (version, name, checksum) VALUES (%s, %s, %s)",
+            (item.version, item.name, item.checksum),
+        )
 
 
 def _applied(connection: psycopg.Connection) -> dict[int, str]:
@@ -103,8 +130,20 @@ def status(dsn: str, sql_dir: Path = SQL_DIR) -> list[dict]:
     ]
 
 
+_TRANSACTION_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT|END)\s*;\s*$", re.IGNORECASE | re.MULTILINE)
+
+
+def _strip_transaction_control(script: str) -> str:
+    """Убирает BEGIN/COMMIT верхнего уровня из файла миграции: транзакцию держит раннер.
+
+    Файлы 001–004 писались для запуска через psql и содержат собственные BEGIN/COMMIT.
+    Внутри транзакции раннера они ломают откат при ошибке (savepoint не существует).
+    """
+    return _TRANSACTION_CONTROL.sub("", script)
+
+
 def _run_script(connection: psycopg.Connection, path: Path) -> None:
-    connection.execute(path.read_text(encoding="utf-8"))
+    connection.execute(_strip_transaction_control(path.read_text(encoding="utf-8")))
 
 
 def up(dsn: str, sql_dir: Path = SQL_DIR) -> list[int]:

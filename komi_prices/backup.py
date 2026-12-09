@@ -186,15 +186,21 @@ def verify_full(dsn: str, manifest: dict[str, Any], directory: Path | None = Non
     if not dump_path.exists():
         return {"ok": False, "problems": ["файл копии не найден"]}
     if _sha256(dump_path) != manifest["sha256"]:
+        # Испорченный файл дальше не читаем: вывод pg_restore из него недостоверен.
         problems.append("контрольная сумма не совпадает")
+        return {"ok": False, "problems": problems}
     args, env = _connection_args(dsn)
     listing = subprocess.run([_pg_binary("pg_restore"), "--list", str(dump_path)], env=env,
                              capture_output=True, text=True, timeout=300)
     if listing.returncode != 0:
         problems.append("оглавление копии не читается: " + listing.stderr.strip()[-200:])
         return {"ok": False, "problems": problems}
-    plain = subprocess.run([_pg_binary("pg_restore"), "-f", "-", "--no-owner", "--no-privileges", str(dump_path)],
-                           env=env, capture_output=True, text=True, timeout=600)
+    try:
+        plain = subprocess.run([_pg_binary("pg_restore"), "-f", "-", "--no-owner", "--no-privileges", str(dump_path)],
+                               env=env, capture_output=True, text=True, timeout=600)
+    except UnicodeDecodeError:
+        problems.append("копия содержит некорректные символы и не разворачивается как текст")
+        return {"ok": False, "problems": problems}
     if plain.returncode != 0:
         problems.append("копия не разворачивается: " + plain.stderr.strip()[-200:])
         return {"ok": False, "problems": problems}
