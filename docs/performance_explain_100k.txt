@@ -1,0 +1,51 @@
+
+=== наблюдений: 100000, с индексами 004 (медиана 5 запусков, мс) ===
+      6.8  OK     История цен: товар + период (ORDER BY дата, LIMIT 500)
+     Limit  (cost=0.74..1227.64 rows=500 width=105) (actual time=0.283..5.086 rows=500 loops=1)
+       Buffers: shared hit=16789
+       ->  Nested Loop  (cost=0.74..8316.69 rows=3389 width=105) (actual time=0.282..5.045 rows=500 loops=1)
+             Buffers: shared hit=16789
+             ->  Nested Loop  (cost=0.60..8238.69 rows=3389 width=99) (actual time=0.280..4.882 rows=500 loops=1)
+                   Buffers: shared hit=16781
+                   ->  Nested Loop  (cost=0.45..8103.81 rows=3389 width=81) (actual time=0.276..4.409 rows=500 loops=1)
+                         Buffers: shared hit=16201
+                         ->  Nested Loop  (cost=0.45..8060.38 rows=3389 width=62) (actual time=0.268..4.256 rows=500 loops=1)
+                               Buffers: shared hit=16200
+                               ->  Index Scan Backward using idx_price_observation_observed_at on price_observation o  (cost=0.29..7549.07 rows=20071 width=46) (actual time=0.244..3.333 rows=3202 loops=1)
+                                     Filter: (product_id = '1'::smallint)
+     11.9  OK     Сравнение цен: min/max/avg по товару и району за период
+     HashAggregate  (cost=2806.61..2811.36 rows=380 width=163) (actual time=17.949..18.069 rows=380 loops=1)
+       Group Key: p.name, s.name, d.name
+       Batches: 1  Memory Usage: 285kB
+       Buffers: shared hit=1341
+       ->  Nested Loop  (cost=12.16..2732.25 rows=4249 width=65) (actual time=0.050..16.384 rows=3921 loops=1)
+             Buffers: shared hit=1341
+             ->  Seq Scan on district d  (cost=0.00..1.05 rows=1 width=22) (actual time=0.005..0.006 rows=1 loops=1)
+                   Filter: (district_id = '1'::smallint)
+                   Rows Removed by Filter: 3
+                   Buffers: shared hit=1
+             ->  Hash Join  (cost=12.16..2688.71 rows=4249 width=59) (actual time=0.044..16.032 rows=3921 loops=1)
+                   Hash Cond: (o.product_id = p.product_id)
+      2.3  OK     Поиск товара по названию (ILIKE)
+     Limit  (cost=0.45..234.16 rows=500 width=67) (actual time=0.426..1.784 rows=500 loops=1)
+       Buffers: shared hit=3513
+       ->  Nested Loop  (cost=0.45..9349.27 rows=20001 width=67) (actual time=0.425..1.748 rows=500 loops=1)
+             Buffers: shared hit=3513
+             ->  Nested Loop  (cost=0.29..8800.18 rows=20001 width=57) (actual time=0.418..1.339 rows=500 loops=1)
+                   Join Filter: (o.product_id = p.product_id)
+                   Rows Removed by Join Filter: 2400
+                   Buffers: shared hit=2909
+                   ->  Index Scan Backward using idx_price_observation_observed_at on price_observation o  (cost=0.29..7299.06 rows=100004 width=38) (actual time=0.005..0.637 rows=2900 loops=1)
+                         Buffers: shared hit=2908
+                   ->  Materialize  (cost=0.00..1.07 rows=1 width=35) (actual time=0.000..0.000 rows=1 loops=2900)
+                         Buffers: shared hit=1
+      0.9  OK     Журнал аудита: пользователь и период дат
+     Limit  (cost=0.29..140.35 rows=500 width=49) (actual time=0.006..0.188 rows=500 loops=1)
+       Buffers: shared hit=504
+       ->  Index Scan Backward using idx_audit_log_user_created on audit_log  (cost=0.29..2453.60 rows=8758 width=49) (actual time=0.005..0.144 rows=500 loops=1)
+             Index Cond: ((user_id = '1'::smallint) AND (created_at >= '2026-09-01 00:00:00'::timestamp without time zone) AND (created_at < '2026-11-01 00:00:00'::timestamp without time zone))
+             Buffers: shared hit=504
+     Planning:
+       Buffers: shared hit=3
+     Planning Time: 0.075 ms
+     Execution Time: 0.214 ms
