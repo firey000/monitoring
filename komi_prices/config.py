@@ -150,3 +150,22 @@ def api_log_level() -> str:
     load_dotenv(APP_DIR / ".env")
     value = os.getenv("API_LOG_LEVEL", "").strip().upper()
     return value if value in {"DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"} else "INFO"
+
+
+def support_contact() -> str:
+    """Контакт поддержки для диалогов ошибок (SUPPORT_CONTACT в .env). Пусто, если не задан."""
+    load_dotenv(APP_DIR / ".env")
+    return os.getenv("SUPPORT_CONTACT", "").strip()
+
+
+def api_ssl_files() -> tuple[str | None, str | None]:
+    """TLS для API: пути к сертификату и ключу (API_SSL_CERTFILE, API_SSL_KEYFILE). Оба задаются вместе или не задаются."""
+    load_dotenv(APP_DIR / ".env")
+    cert = os.getenv("API_SSL_CERTFILE", "").strip() or None
+    key = os.getenv("API_SSL_KEYFILE", "").strip() or None
+    if bool(cert) != bool(key):
+        raise ConfigurationError("API_SSL_CERTFILE и API_SSL_KEYFILE нужно задавать вместе.")
+    for path in (cert, key):
+        if path and not Path(path).is_file():
+            raise ConfigurationError(f"Файл TLS не найден: {path}")
+    return cert, key

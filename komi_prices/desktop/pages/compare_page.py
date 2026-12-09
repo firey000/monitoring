@@ -78,7 +78,7 @@ class ComparePage(BasePage):
             rows = self.win.gw.comparisons(prod, _district_id(dist) if dist else None,
                                            date_from, date_to)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         if not rows:
             self.win.cmp = None

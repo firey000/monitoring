@@ -38,7 +38,7 @@ class LogsPage(BasePage):
         try:
             data = self.win.gw.work_log(level=level, query=query or None, limit=EXPORT_LIMIT)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         entries = data.get('entries', [])
         with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
@@ -59,7 +59,7 @@ class LogsPage(BasePage):
         try:
             data = self.win.gw.work_log(level=level, query=query or None, limit=ROW_LIMIT)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         rows = [[e['time'], e['level'], e['logger'], e['message']] for e in data.get('entries', [])]
         fill_table(self.w('table'), rows)

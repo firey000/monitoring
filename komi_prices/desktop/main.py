@@ -20,6 +20,7 @@ from PySide6.QtWidgets import (
 )
 
 from ..api_client import ApiClient, ApiClientError
+from .error_dialog import show_error
 from ..models import StoreSearchError
 from .data import ROLE_NAMES, load
 from .gateway import Gateway
@@ -282,7 +283,7 @@ class MainWindow(QMainWindow):
         try:
             fn()
         except (ApiClientError, StoreSearchError) as error:
-            self.toast(str(error), 'err')
+            self.report_error(error, retry=fn)
             return False
         if ok:
             self.toast(ok, 'ok')
@@ -346,6 +347,13 @@ class MainWindow(QMainWindow):
         self.sidebar.blockSignals(False)
 
     # ---- уведомления и вспомогательное -------------------------------------------------------
+
+    def report_error(self, error, retry=None):
+        """Ошибка действия: проверка полей (422) остаётся уведомлением, остальное — диалог с подсказкой."""
+        if isinstance(error, ApiClientError) and error.status_code == 422:
+            self.toast(str(error), 'err')
+            return
+        show_error(self, error, retry)
 
     def toast(self, msg, kind='info'):
         self.toast_lbl.setText(msg)
@@ -455,7 +463,7 @@ class MainWindow(QMainWindow):
         try:
             deleted = self.gw.cache_purge_expired()
         except (ApiClientError, StoreSearchError) as error:
-            self.toast(str(error), 'err')
+            self.report_error(error)
             return
         self.toast(f'Удалено устаревших записей кеша: {deleted}', 'ok')
 

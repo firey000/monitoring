@@ -32,7 +32,7 @@ class StoreSearchPage(BasePage):
         try:
             results = self.win.gw.search_stores(q, DB['districts'])
         except (ApiClientError, StoreSearchError) as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.search_results = results
         self._render()

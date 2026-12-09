@@ -46,6 +46,17 @@ def configure_logging(directory: Path, level: str = "INFO") -> Path:
     return path
 
 
+def mask_login(value: str | None) -> str:
+    """Маскирует логин в журнале: видны первый символ и длина, остальное заменяется звёздочками.
+
+    Пример: «administrator» → «a***». Пустое значение и переводы строк тоже обрабатываются.
+    """
+    text = (value or "").replace("\r", " ").replace("\n", " ").strip()
+    if not text:
+        return "-"
+    return f"{text[0]}***"
+
+
 def _level_value(level: str) -> int:
     value = logging.getLevelName(level.upper())
     return value if isinstance(value, int) else logging.INFO

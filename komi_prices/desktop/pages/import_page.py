@@ -229,7 +229,7 @@ class ImportPage(BasePage):
             self.saved = self.win.gw.import_mappings()
         except ApiClientError as error:
             self.saved = []
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
         self.savedCombo.blockSignals(True)
         self.savedCombo.clear()
         for item in self.saved:
@@ -276,7 +276,7 @@ class ImportPage(BasePage):
             self.win.gw.save_import_mapping(name.strip(), self.info['delimiter'],
                                             {k: v for k, v in mapping.items() if v})
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self._fill_saved()
         self.win.toast(f'Сопоставление «{name.strip()}» сохранено', 'ok')
@@ -294,7 +294,7 @@ class ImportPage(BasePage):
             try:
                 self.win.gw.delete_import_mapping(item['import_mapping_id'])
             except ApiClientError as error:
-                self.win.toast(str(error), 'err')
+                self.win.report_error(error)
                 return
             self._fill_saved()
             self.win.toast('Сопоставление удалено', 'info')
@@ -310,7 +310,7 @@ class ImportPage(BasePage):
             self.preview = self.win.gw.import_preview(self.win.import_file, mapping, delimiter)
         except ApiClientError as error:
             self.preview = None
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             self.refresh()
             return
         self.preview_state = {
@@ -364,7 +364,7 @@ class ImportPage(BasePage):
                                                        state['delimiter'], self.win.gw.manual_source_id(),
                                                        state['strict'])
             except ApiClientError as error:
-                self.win.toast(str(error), 'err')
+                self.win.report_error(error)
                 return
             self.win.import_step = 3
             r = self.result

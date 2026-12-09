@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 import os
 import csv
 import io
@@ -19,13 +20,15 @@ from typing import Any
 import psycopg
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.exception_handlers import http_exception_handler
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from fastapi.responses import FileResponse, JSONResponse, Response
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 
 from .api_security import issue_access_token, read_access_token
 from .auth import AuthService, User
-from .app_log import LEVELS, configure_logging, read_entries
+from .app_log import LEVELS, configure_logging, mask_login, read_entries
 from .config import (
     api_log_dir,
     api_log_level,
@@ -37,6 +40,7 @@ from .config import (
     geoapify_api_key,
     nominatim_contact,
     nominatim_url,
+    api_ssl_files,
 )
 from .database import Database
 from .geo_import import GeoImportError, import_geoapify_stores
@@ -685,9 +689,9 @@ def create_app(
             payload.login, payload.password, payload.totp_code
         )
         if error or user is None:
-            logger.warning("Неудачный вход: логин %r, IP %s", _safe_log_text(payload.login), request.client.host if request.client else "-")
+            logger.warning("Неудачный вход: логин %r, IP %s", mask_login(payload.login), request.client.host if request.client else "-")
             raise HTTPException(status_code=401, detail=error or "Не удалось выполнить вход.")
-        logger.info("Вход выполнен: логин %r", _safe_log_text(user.login))
+        logger.info("Вход выполнен: логин %r", mask_login(user.login))
         return {
             "access_token": issue_access_token(user.user_id, get_secret(request)),
             "token_type": "bearer",
@@ -708,7 +712,7 @@ def create_app(
         if result is None:
             raise HTTPException(status_code=409, detail="2FA уже включена. Сначала отключите её.")
         secret, uri = result
-        logger.info("Создан ключ 2FA: логин %r", _safe_log_text(user.login))
+        logger.info("Создан ключ 2FA: логин %r", mask_login(user.login))
         return {"secret": secret, "otpauth_uri": uri}
 
     @app.post(f"{API_PREFIX}/auth/totp/confirm")
@@ -717,7 +721,7 @@ def create_app(
         error = get_auth_service(request).confirm_totp(user, payload.code)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        logger.info("2FA включена: логин %r", _safe_log_text(user.login))
+        logger.info("2FA включена: логин %r", mask_login(user.login))
         return {"enabled": True}
 
     @app.post(f"{API_PREFIX}/auth/totp/disable")
@@ -726,7 +730,7 @@ def create_app(
         error = get_auth_service(request).disable_totp(user, payload.code)
         if error:
             raise HTTPException(status_code=400, detail=error)
-        logger.info("2FA отключена: логин %r", _safe_log_text(user.login))
+        logger.info("2FA отключена: логин %r", mask_login(user.login))
         return {"enabled": False}
 
     @app.get(f"{API_PREFIX}/logs")
@@ -1123,14 +1127,34 @@ def create_app(
 
     @app.exception_handler(Exception)
     async def unhandled_error(request: Request, error: Exception) -> JSONResponse:
+        error_id = uuid.uuid4().hex[:8].upper()
         logger.error(
-            "Unhandled API error",
+            "Необработанная ошибка %s при %s %s",
+            error_id, request.method, request.url.path,
             exc_info=(type(error), error, error.__traceback__),
         )
         return JSONResponse(
             status_code=500,
-            content={"detail": "Внутренняя ошибка API."},
+            content={
+                "detail": (
+                    "Внутренняя ошибка сервера. Повторите действие. Если ошибка повторится, "
+                    f"сообщите администратору код {error_id}."
+                ),
+                "error_id": error_id,
+            },
         )
+
+    @app.exception_handler(StarletteHTTPException)
+    async def http_error(request: Request, error: StarletteHTTPException) -> JSONResponse:
+        # Стандартный ответ «Not Found» для неизвестного пути заменяем понятным текстом;
+        # ошибки, которые код приложения формирует сам, сохраняют свой текст.
+        if error.status_code == 404 and error.detail == "Not Found":
+            return JSONResponse(
+                status_code=404,
+                content={"detail": "Адрес не найден. Проверьте путь запроса и версию API (/api/v1)."},
+                headers=dict(error.headers or {}),
+            )
+        return await http_exception_handler(request, error)
 
     return app
 
@@ -1142,12 +1166,17 @@ def main() -> None:
     log_path = configure_logging(api_log_dir(), api_log_level())
     host, port = api_host(), api_port()
     logger.info("Запуск API на %s:%s, журнал: %s", host, port, log_path)
+    cert, key = api_ssl_files()
+    if cert:
+        logger.info("TLS включён: сертификат %s", cert)
     uvicorn.run(
         app,
         host=host,
         port=port,
         proxy_headers=False,
         server_header=False,
+        ssl_certfile=cert,
+        ssl_keyfile=key,
     )
 
 

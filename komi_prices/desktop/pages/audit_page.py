@@ -36,6 +36,6 @@ class AuditPage(BasePage):
         try:
             self.win.gw.export_dataset('audit', path)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast('Журнал выгружен в audit.csv', 'ok')

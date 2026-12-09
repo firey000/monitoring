@@ -235,7 +235,7 @@ class ExportPage(BasePage):
         try:
             rows = self.win.gw.export_preview(self._filters(), ','.join(columns), PREVIEW_LIMIT)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             rows = []
         fill_table(self.previewTable, [[row.get(c, '') for c in columns] for row in rows])
         self.previewTable.setColumnCount(len(columns))
@@ -259,7 +259,7 @@ class ExportPage(BasePage):
                 self.relatedCheck.isChecked(), delimiter,
             )
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.job_id = response['job_id']
         self.job = {'status': 'queued', 'progress': 0}
@@ -318,7 +318,7 @@ class ExportPage(BasePage):
         try:
             self.win.gw.download_export_job(self.job_id, path)
         except (ApiClientError, OSError) as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast(f'Файл сохранён: {Path(path).name}', 'ok')
 
@@ -343,6 +343,6 @@ class ExportPage(BasePage):
         try:
             self.win.gw.export_dataset(dataset, path)
         except (ApiClientError, OSError) as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast(f'Файл сохранён: {Path(path).name}', 'ok')

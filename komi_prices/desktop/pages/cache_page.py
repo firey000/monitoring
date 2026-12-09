@@ -78,7 +78,7 @@ class CachePage(BasePage):
             data = gw.cache_overview()
             journal = gw.external_requests(100)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         overview = data['overview']
         self.w('summaryLabel').setText(
@@ -109,7 +109,7 @@ class CachePage(BasePage):
         try:
             deleted = self.win.gw.cache_purge_expired()
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast(f'Удалено устаревших записей: {deleted}', 'ok')
         self.load()
@@ -124,7 +124,7 @@ class CachePage(BasePage):
         try:
             deleted = sum(self.win.gw.cache_invalidate(cache_id=cache_id) for cache_id in ids)
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast(f'Удалено записей кеша: {deleted}', 'ok')
         self.load()
@@ -142,7 +142,7 @@ class CachePage(BasePage):
         try:
             deleted = self.win.gw.cache_invalidate()
         except ApiClientError as error:
-            self.win.toast(str(error), 'err')
+            self.win.report_error(error)
             return
         self.win.toast(f'Кеш очищен, удалено записей: {deleted}', 'ok')
         self.load()
