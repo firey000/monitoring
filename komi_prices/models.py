@@ -12,13 +12,6 @@ class User:
     full_name: str
     roles: frozenset[str]
 
-    @property
-    def is_admin(self) -> bool:
-        return "administrator" in self.roles
-
-    @property
-    def can_edit_prices(self) -> bool:
-        return bool(self.roles & {"administrator", "operator"})
 
 
 class StoreSearchError(RuntimeError):
@@ -37,3 +30,21 @@ class StoreSearchResult:
     stores: tuple[dict[str, str | float | None], ...]
     from_cache: bool
     received_at: str | None = None  # время получения ответа источника (пункт 1.8 SRS)
+
+
+# Права ролей (SRS 1.2 REC). Совпадает с CHECK в sql/013_role_permissions.sql.
+SECTION_PERMISSIONS = (
+    'section.dashboard', 'section.products', 'section.stores', 'section.districts',
+    'section.prices', 'section.compare', 'section.map', 'section.reports',
+    'section.import', 'section.export', 'section.admin', 'section.audit',
+    'section.logs', 'section.cache', 'section.store_search', 'section.trash',
+)
+ACTION_PERMISSIONS = (
+    'catalog.edit', 'prices.edit', 'prices.delete', 'import.run', 'import.mappings',
+    'export.dataset', 'store_search.run', 'cache.manage', 'logs.view', 'audit.view',
+    'users.manage', 'roles.manage',
+)
+PERMISSION_KEYS = SECTION_PERMISSIONS + ACTION_PERMISSIONS
+ROLE_NAMES = ('administrator', 'operator', 'analyst', 'viewer')
+# Права, без которых администратор теряет доступ к управлению системой.
+PROTECTED_ADMIN_PERMISSIONS = frozenset({'section.admin', 'users.manage', 'roles.manage'})

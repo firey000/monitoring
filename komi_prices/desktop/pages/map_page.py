@@ -111,7 +111,7 @@ class MapPage(BasePage):
 
     def refresh(self):
         win = self.win
-        adm = win.role == 'administrator'
+        adm = win.can_action('catalog.edit')
         fill_combo(self.w('districtCombo'), [(d['name'], d['name']) for d in DB['districts']],
                    all_label='Все районы')
         dist = self.w('districtCombo')
@@ -133,7 +133,7 @@ class MapPage(BasePage):
         self.w('emptyLabel').setVisible(not has)
         for name in ('nameLabel', 'addrLabel', 'infoLabel', 'pricesButton', 'compareButton'):
             self.w(name).setVisible(has)
-        self.w('storeCardButton').setVisible(has and self.win.role == 'administrator')
+        self.w('storeCardButton').setVisible(has and self.win.can_action('catalog.edit'))
         if has:
             n = sum(1 for p in DB['prices'] if p['store'] == s['id'])
             self.w('nameLabel').setText(s['name'])
@@ -156,12 +156,12 @@ class MapPage(BasePage):
         self._refresh_side()
         self.map.set_stores(
             [s for s in DB['stores'] if not self.win.map_district or s['district'] == self.win.map_district],
-            sid, self.win.role == 'administrator' and self.win.drag_mode)
+            sid, self.win.can_action('catalog.edit') and self.win.drag_mode)
 
     def on_drag(self, sid, lat, lon):
         """Администратор переместил метку: подтверждение перед сохранением координат."""
         store = next((s for s in DB['stores'] if s['id'] == sid), None)
-        if store is None or self.win.role != 'administrator':
+        if store is None or not self.win.can_action('catalog.edit'):
             self.refresh()
             return
         dlg = ConfirmDialog(self.win, 'Сохранить новые координаты?',

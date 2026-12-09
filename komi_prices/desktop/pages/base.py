@@ -181,10 +181,6 @@ def muted(text):
     return lbl
 
 
-def role_can_edit(role):
-    """Правка данных (цены, товары, магазины) — только у администратора и оператора."""
-    return role in ('administrator', 'operator')
-
 
 def fill_combo(combo, items, all_label=None):
     """Заполняет комбобокс парами (текст, данные), сохраняя выбранное значение.

@@ -71,6 +71,7 @@ class Gateway:
         self.login = login
         self.roles = roles
         self.role = primary_role(roles)
+        self.permissions = frozenset(getattr(client, "permissions", frozenset()))
 
     # ---- сеанс ---------------------------------------------------------------------------
 
@@ -109,6 +110,12 @@ class Gateway:
 
     def external_requests(self, limit: int = 100) -> dict[str, Any]:
         return self.repo.external_requests(limit)
+
+    def role_permissions(self) -> dict[str, Any]:
+        return self.client.rpc("role_permissions")
+
+    def save_role_permissions(self, role: str, permissions: list[str]) -> dict[str, Any]:
+        return self.client.rpc("save_role_permissions", {"role": role, "permissions": permissions})
 
     def cache_overview(self, limit: int = 200) -> dict[str, Any]:
         return self.repo.cache_overview(limit)

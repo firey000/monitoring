@@ -120,13 +120,21 @@ def _serialize(value: Any) -> Any:
     return value
 
 
-def _user_payload(user: User) -> dict[str, Any]:
+def _user_payload(user: User, repository: Repository | None = None) -> dict[str, Any]:
+    """Данные пользователя для клиента. Права (SRS 1.2) клиент получает списком ключей из таблицы role_permission."""
     return {
         "user_id": user.user_id,
         "login": user.login,
         "full_name": user.full_name,
         "roles": sorted(user.roles),
+        "permissions": repository.permissions_for(sorted(user.roles)) if repository else [],
     }
+
+
+def _require_permission(repository: Repository, user: User, permission: str) -> None:
+    """Проверка права по таблице role_permission (SRS 1.2): право должно быть у одной из ролей пользователя."""
+    if not repository.has_permission(sorted(user.roles), permission):
+        raise HTTPException(status_code=403, detail="У вашей учётной записи недостаточно прав.")
 
 
 def _require_roles(user: User, *allowed: str) -> None:
@@ -257,21 +265,21 @@ def _dispatch_rpc(
     if operation == "dashboard_stats":
         return repository.dashboard_stats()
     if operation == "external_requests":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "logs.view")
         limit = _int_arg(args, "limit", 100, 1, 500)
         return {
             "summary": repository.external_request_summary(24),
             "entries": repository.external_request_log(limit),
         }
     if operation == "cache_overview":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "section.cache")
         limit = _int_arg(args, "limit", 200, 1, 1000)
         return {
             "overview": repository.cache_overview(),
             "entries": repository.cache_entries(limit),
         }
     if operation == "cache_invalidate":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "cache.manage")
         cache_id = args.get("cache_id")
         source_id = args.get("source_id")
         return {
@@ -281,14 +289,14 @@ def _dispatch_rpc(
             )
         }
     if operation == "cache_purge_expired":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "cache.manage")
         return {"deleted": repository.purge_expired_cache()}
     if operation == "products":
         return repository.products()
     if operation == "product_catalog":
         return repository.product_catalog()
     if operation == "save_product":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         values = _values(args)
         for field in ("name", "category", "unit"):
             if not isinstance(values.get(field), str) or not values[field].strip():
@@ -296,7 +304,7 @@ def _dispatch_rpc(
         product_id = _as_id(args, "product_id", optional=True)
         return repository.save_product(user.user_id, values, product_id)
     if operation == "set_product_active":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         active = args.get("active")
         if not isinstance(active, bool):
             raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
@@ -311,7 +319,7 @@ def _dispatch_rpc(
     if operation == "store_catalog":
         return repository.store_catalog()
     if operation == "save_store":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         values = _values(args)
         for field in ("name", "address"):
             if not isinstance(values.get(field), str) or not values[field].strip():
@@ -322,7 +330,7 @@ def _dispatch_rpc(
         store_id = _as_id(args, "store_id", optional=True)
         return repository.save_store(user.user_id, values, store_id)
     if operation == "set_store_active":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         active = args.get("active")
         if not isinstance(active, bool):
             raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
@@ -330,7 +338,7 @@ def _dispatch_rpc(
             user.user_id, _as_id(args, "store_id"), active
         )
     if operation == "update_store_coordinates":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         try:
             latitude = float(args["latitude"])
             longitude = float(args["longitude"])
@@ -344,7 +352,7 @@ def _dispatch_rpc(
     if operation == "district_catalog":
         return repository.district_catalog()
     if operation == "save_district":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "catalog.edit")
         values = _values(args)
         for field in ("name", "district_type"):
             if not isinstance(values.get(field), str) or not values[field].strip():
@@ -357,10 +365,10 @@ def _dispatch_rpc(
     if operation == "sources":
         return repository.sources()
     if operation == "ensure_search_source":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "store_search.run")
         return repository.ensure_search_source()
     if operation == "import_geoapify_stores":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "store_search.run")
         try:
             return import_geoapify_stores(repository, geoapify_api_key(), user.user_id)
         except GeoImportError as error:
@@ -404,7 +412,7 @@ def _dispatch_rpc(
     if operation == "price":
         return repository.price(_as_id(args, "price_id"))
     if operation == "save_price":
-        _require_roles(user, "administrator", "operator")
+        _require_permission(repository, user, "prices.edit")
         values = _values(args)
         if not isinstance(values.get("is_promotional"), bool):
             raise HTTPException(
@@ -428,7 +436,7 @@ def _dispatch_rpc(
         price_id = _as_id(args, "price_id", optional=True)
         return repository.save_price(user.user_id, values, price_id)
     if operation == "delete_price":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "prices.delete")
         return repository.delete_price(user.user_id, _as_id(args, "price_id"))
     if operation == "comparisons":
         date_from = _as_date(args, "date_from")
@@ -461,17 +469,32 @@ def _dispatch_rpc(
     if operation == "reports":
         return repository.reports(user.user_id)
     if operation == "recent_audit":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "audit.view")
         try:
             limit = max(1, min(500, int(args.get("limit", 200))))
         except (TypeError, ValueError):
             raise HTTPException(status_code=422, detail="Некорректный лимит записей.") from None
         return repository.recent_audit(limit)
+    if operation == "role_permissions":
+        _require_permission(repository, user, "roles.manage")
+        return repository.role_permission_matrix()
+    if operation == "save_role_permissions":
+        _require_permission(repository, user, "roles.manage")
+        role_name = args.get("role")
+        permissions = args.get("permissions")
+        if not isinstance(role_name, str) or not isinstance(permissions, list) or not all(
+            isinstance(item, str) for item in permissions
+        ):
+            raise HTTPException(status_code=422, detail="Укажите роль и список прав.")
+        try:
+            return repository.save_role_permissions(user.user_id, role_name, permissions)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
     if operation == "users":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "users.manage")
         return repository.users()
     if operation == "set_user_role":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "users.manage")
         role_name = args.get("role")
         if not isinstance(role_name, str):
             raise HTTPException(status_code=422, detail="Укажите роль.")
@@ -479,7 +502,7 @@ def _dispatch_rpc(
             user.user_id, _as_id(args, "target_id"), role_name
         )
     if operation == "set_user_active":
-        _require_roles(user, "administrator")
+        _require_permission(repository, user, "users.manage")
         active = args.get("active")
         if not isinstance(active, bool):
             raise HTTPException(status_code=422, detail="Поле active должно быть true или false.")
@@ -696,7 +719,7 @@ def create_app(
             "access_token": issue_access_token(user.user_id, get_secret(request)),
             "token_type": "bearer",
             "expires_in": 8 * 60 * 60,
-            "user": _user_payload(user),
+            "user": _user_payload(user, get_repository(request)),
         }
 
     @app.get(f"{API_PREFIX}/auth/totp")
@@ -741,7 +764,7 @@ def create_app(
         limit: int = 200,
     ) -> dict[str, Any]:
         """Журнал работы API для экрана логов. Только администратор."""
-        _require_roles(current_user(request), "administrator")
+        _require_permission(get_repository(request), current_user(request), "logs.view")
         entries = read_entries(
             api_log_dir() / "api.log",
             level=level,
@@ -764,12 +787,12 @@ def create_app(
             "access_token": issue_access_token(user.user_id, get_secret(request)),
             "token_type": "bearer",
             "expires_in": 8 * 60 * 60,
-            "user": _user_payload(user),
+            "user": _user_payload(user, get_repository(request)),
         }
 
     @app.get(f"{API_PREFIX}/auth/me")
     def me(request: Request) -> dict[str, Any]:
-        return _user_payload(current_user(request))
+        return _user_payload(current_user(request), get_repository(request))
 
     @app.post(f"{API_PREFIX}/auth/logout")
     def logout(request: Request) -> dict[str, bool]:
@@ -811,7 +834,7 @@ def create_app(
         ),
     ) -> dict[str, Any]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.run")
         if not source_id or not filename_b64:
             raise HTTPException(
                 status_code=422,
@@ -920,7 +943,7 @@ def create_app(
     @app.post(f"{API_PREFIX}/imports/preview")
     def import_preview(payload: "ImportFilePayload", request: Request) -> dict[str, Any]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.run")
         mapping = _checked_mapping(payload.mapping)
         path = _decode_import_file(payload)
         try:
@@ -933,7 +956,7 @@ def create_app(
     @app.post(f"{API_PREFIX}/imports/apply")
     def import_apply(payload: "ImportApplyPayload", request: Request) -> dict[str, Any]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.run")
         mapping = _checked_mapping(payload.mapping)
         path = _decode_import_file(payload)
         try:
@@ -966,14 +989,14 @@ def create_app(
     @app.get(f"{API_PREFIX}/imports/mappings")
     def import_mappings(request: Request) -> list[dict[str, Any]]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.mappings")
         rows = get_repository(request).list_import_mappings(user.user_id)
         return _jsonable(rows)
 
     @app.post(f"{API_PREFIX}/imports/mappings")
     def save_import_mapping(payload: "ImportMappingPayload", request: Request) -> dict[str, Any]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.mappings")
         mapping = _checked_mapping(payload.mapping)
         if not mapping or any(not v for v in mapping.values()):
             raise HTTPException(status_code=422, detail="Укажите колонку файла для каждого поля.")
@@ -985,7 +1008,7 @@ def create_app(
     @app.delete(f"{API_PREFIX}/imports/mappings/{{mapping_id}}")
     def delete_import_mapping(mapping_id: int, request: Request) -> dict[str, bool]:
         user = current_user(request)
-        _require_roles(user, "administrator", "operator")
+        _require_permission(get_repository(request), user, "import.mappings")
         if not get_repository(request).delete_import_mapping(user.user_id, mapping_id):
             raise HTTPException(status_code=404, detail="Сопоставление не найдено.")
         return {"deleted": True}
@@ -1115,7 +1138,7 @@ def create_app(
         elif dataset == "stores":
             rows = repository.store_catalog()
         elif dataset == "audit":
-            _require_roles(user, "administrator")
+            _require_permission(repository, user, "export.dataset")
             rows = repository.recent_audit(500)
         else:
             raise HTTPException(status_code=404, detail="Набор данных не найден.")

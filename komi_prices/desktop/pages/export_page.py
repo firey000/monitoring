@@ -193,7 +193,7 @@ class ExportPage(BasePage):
         ent.blockSignals(True)
         ent.clear()
         ent.addItems([name for name in ENTITIES if name != 'Журнал аудита'])
-        if self.win.role == 'administrator':
+        if self.win.can('audit'):
             ent.addItem('Журнал аудита')
         ent.setCurrentIndex(max(ent.findText(current), 0))
         ent.blockSignals(False)

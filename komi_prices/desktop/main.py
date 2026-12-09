@@ -27,6 +27,7 @@ from .gateway import Gateway
 from .pages.admin_page import AdminPage
 from .pages.audit_page import AuditPage
 from .pages.cache_page import CachePage
+from .pages.roles_page import RolesPage
 from .hotkeys_dialog import HotkeysDialog
 from .pages.logs_page import LogsPage
 from .pages.compare_page import ComparePage
@@ -44,18 +45,9 @@ from .pages.store_search_page import StoreSearchPage
 from .pages.stores_page import StoresPage
 from .pages.trash_page import TrashPage
 
-ALL = ('administrator', 'operator', 'analyst', 'viewer')
-
-# Права доступа по разделам. Раздел, которого нет в списке роли, для неё не существует.
-ACCESS = {
-    'dashboard': ALL, 'products': ALL, 'stores': ALL, 'districts': ALL, 'prices': ALL,
-    'compare': ALL, 'map': ALL, 'reports': ALL,
-    'import': ('administrator', 'operator'),
-    'export': ('administrator', 'operator', 'analyst'),
-    'admin': ('administrator',), 'audit': ('administrator',), 'logs': ('administrator',),
-    'cache': ('administrator',),
-    'store_search': ('administrator',), 'trash': ('administrator',),
-}
+# Доступ к разделам задаётся правами role_permission (SRS 1.2): право section.<раздел>.
+# Для раздела «Роли и права» используется право roles.manage.
+SECTION_PERMISSION = {'roles': 'roles.manage'}
 
 # Пункты меню. store_search открывается из раздела «Магазины», в меню не выводится.
 MENU = [
@@ -63,7 +55,7 @@ MENU = [
     ('Справочники', [('products', 'Товары'), ('stores', 'Магазины'), ('districts', 'Районы'), ('trash', 'Корзина')]),
     ('Наблюдения', [('prices', 'История цен'), ('import', 'Импорт CSV'), ('export', 'Экспорт CSV')]),
     ('Анализ', [('compare', 'Сравнение цен'), ('map', 'Карта магазинов'), ('reports', 'Отчёты')]),
-    ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы'), ('cache', 'Кеш API')]),
+    ('Администрирование', [('admin', 'Пользователи'), ('roles', 'Роли и права'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы'), ('cache', 'Кеш API')]),
 ]
 
 
@@ -117,7 +109,7 @@ PAGE_CLASSES = {
     'store_search': StoreSearchPage, 'districts': DistrictsPage, 'prices': PricesPage,
     'import': ImportPage, 'export': ExportPage, 'compare': ComparePage, 'reports': ReportsPage,
     'map': MapPage, 'admin': AdminPage, 'audit': AuditPage, 'logs': LogsPage, 'trash': TrashPage,
-    'cache': CachePage,
+    'cache': CachePage, 'roles': RolesPage,
 }
 
 
@@ -210,7 +202,13 @@ class MainWindow(QMainWindow):
     # ---- сеанс ----------------------------------------------------------------------------------
 
     def can(self, key):
-        return bool(self.role) and self.role in ACCESS.get(key, ())
+        """Раздел доступен, если у сеанса есть право section.<раздел> (SRS 1.2)."""
+        perm = SECTION_PERMISSION.get(key, f'section.{key}')
+        return bool(getattr(self, 'gw', None)) and perm in self.gw.permissions
+
+    def can_action(self, permission):
+        """Действие разрешено, если право есть у сеанса (кнопки и операции)."""
+        return bool(getattr(self, 'gw', None)) and permission in self.gw.permissions
 
     def sign_in(self, gw: Gateway):
         self.gw = gw

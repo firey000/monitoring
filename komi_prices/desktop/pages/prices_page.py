@@ -14,7 +14,7 @@ from ..data import DB
 from ..dialogs import ConfirmDialog, PriceDialog
 from ..period_range import ALL_PERIODS, CUSTOM, PeriodRange, replace_widget
 from .base import (BasePage, actions, apply_view, button, connect_store_links, fill_combo, fill_table,
-                   fix_column_width, mark_store_links, muted, role_can_edit)
+                   fix_column_width, mark_store_links, muted)
 
 PAGE_SIZES = (('50', 50), ('100', 100), ('200', 200), ('Все', 0))
 HEADERS_SORTABLE = range(8)  # колонка 8 — действия, по ней не сортируем
@@ -170,8 +170,8 @@ class PricesPage(BasePage):
                    all_label='Все районы')
         if not self._restored:
             self._restore_filters()
-        can_edit = role_can_edit(self.win.role)
-        is_admin = self.win.role == 'administrator'
+        can_edit = self.win.can_action('prices.edit')
+        can_delete = self.win.can_action('prices.delete')
         self.w('addPriceButton').setVisible(can_edit)
         pid = self.w('productFilter').currentData()
         district = self.w('districtFilter').currentData()
@@ -197,7 +197,7 @@ class PricesPage(BasePage):
                 continue
             if can_edit:
                 buttons = [button('Изменить', lambda x=p['id']: self.open_price_form(x), 'small')]
-                if is_admin:
+                if can_delete:
                     buttons.append(button('Удалить', lambda x=p['id']: self.confirm_delete(x), 'danger'))
                 cell = actions(*buttons)
             else:

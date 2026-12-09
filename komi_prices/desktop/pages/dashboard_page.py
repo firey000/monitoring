@@ -12,7 +12,7 @@ from PySide6.QtWidgets import QLabel
 from ...api_client import ApiClientError
 from ..charts import BarChart
 from ..data import DB
-from .base import BasePage, fill_table, role_can_edit
+from .base import BasePage, fill_table
 
 REFRESH_MS = 15000
 
@@ -44,7 +44,7 @@ class DashboardPage(BasePage):
     def refresh(self):
         win = self.win
         self.w('titleLabel').setText(f'Добро пожаловать, {win.user}')
-        self.w('priceButton').setVisible(role_can_edit(win.role))
+        self.w('priceButton').setVisible(win.can_action('prices.edit'))
         self.w('importButton').setVisible(win.can('import'))
         self.w('exportButton').setVisible(win.can('export'))
         fill_table(self.w('activityTable'), [[a['when'], a['who'], a['action']] for a in DB['audit'][:3]])

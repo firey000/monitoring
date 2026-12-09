@@ -12,6 +12,7 @@ from psycopg.types.json import Jsonb
 
 from .csv_import import CsvParseResult, PriceCsvRow, parse_price_csv
 from .database import SERIALIZATION_RETRIES, Database
+from .models import PERMISSION_KEYS, PROTECTED_ADMIN_PERMISSIONS, ROLE_NAMES
 
 
 def _write_audit(
@@ -271,6 +272,96 @@ class Repository:
                 "DELETE FROM api_cache WHERE expires_at <= CURRENT_TIMESTAMP"
             )
             return cursor.rowcount
+
+    def has_permission(self, roles: list[str], permission: str) -> bool:
+        """Есть ли право хотя бы у одной из ролей (таблица role_permission, пункт 1.2 SRS)."""
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT 1 AS found
+                FROM role_permission AS grant_row
+                JOIN role ON role.role_id = grant_row.role_id
+                WHERE role.name = ANY(%s) AND grant_row.permission = %s
+                LIMIT 1
+                """,
+                (list(roles), permission),
+            ).fetchone()
+        return row is not None
+
+    def permissions_for(self, roles: list[str]) -> list[str]:
+        with self.database.transaction() as connection:
+            rows = connection.execute(
+                """
+                SELECT DISTINCT grant_row.permission AS permission
+                FROM role_permission AS grant_row
+                JOIN role ON role.role_id = grant_row.role_id
+                WHERE role.name = ANY(%s)
+                ORDER BY grant_row.permission
+                """,
+                (list(roles),),
+            ).fetchall()
+        return [row["permission"] for row in rows]
+
+    def role_permission_matrix(self) -> dict[str, Any]:
+        """Матрица «роль → права» для экрана администратора."""
+        with self.database.transaction() as connection:
+            role_rows = connection.execute(
+                "SELECT name FROM role ORDER BY role_id"
+            ).fetchall()
+            grant_rows = connection.execute(
+                """
+                SELECT role.name AS role, grant_row.permission AS permission
+                FROM role_permission AS grant_row
+                JOIN role ON role.role_id = grant_row.role_id
+                """
+            ).fetchall()
+        allowed: dict[str, list[str]] = {row["name"]: [] for row in role_rows}
+        for row in grant_rows:
+            allowed.setdefault(row["role"], []).append(row["permission"])
+        return {
+            "roles": [row["name"] for row in role_rows],
+            "permissions": list(PERMISSION_KEYS),
+            "allowed": {name: sorted(items) for name, items in allowed.items()},
+        }
+
+    def save_role_permissions(self, actor_id: int, role_name: str, permissions: list[str]) -> dict[str, Any]:
+        """Заменяет набор прав роли. У администратора нельзя снять управляющие права (защита от блокировки)."""
+        if role_name not in ROLE_NAMES:
+            raise ValueError("Неизвестная роль.")
+        unknown = sorted(set(permissions) - set(PERMISSION_KEYS))
+        if unknown:
+            raise ValueError("Неизвестные права: " + ", ".join(unknown))
+        wanted = sorted(set(permissions))
+        if role_name == "administrator":
+            missing = sorted(PROTECTED_ADMIN_PERMISSIONS - set(wanted))
+            if missing:
+                raise ValueError("У администратора нельзя снять права: " + ", ".join(missing))
+        with self.database.transaction() as connection:
+            role_row = connection.execute(
+                "SELECT role_id FROM role WHERE name = %s", (role_name,)
+            ).fetchone()
+            if role_row is None:
+                raise ValueError("Неизвестная роль.")
+            role_id = role_row["role_id"]
+            old = [
+                row["permission"]
+                for row in connection.execute(
+                    "SELECT permission FROM role_permission WHERE role_id = %s ORDER BY permission",
+                    (role_id,),
+                ).fetchall()
+            ]
+            connection.execute("DELETE FROM role_permission WHERE role_id = %s", (role_id,))
+            for permission in wanted:
+                connection.execute(
+                    "INSERT INTO role_permission (role_id, permission) VALUES (%s, %s)",
+                    (role_id, permission),
+                )
+            _write_audit(
+                connection, actor_id, "role_permission", role_id, "update",
+                {"role": role_name, "permissions": old},
+                {"role": role_name, "permissions": wanted},
+            )
+        return {"role": role_name, "permissions": wanted}
 
     def dashboard_stats(self) -> dict[str, Any]:
         """Счётчики и ряды за 14 дней для дашборда (пункт 4.6 SRS)."""

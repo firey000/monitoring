@@ -21,7 +21,7 @@ class StoresPage(BasePage):
         connect_store_links(self.w('table'), 1, self.win.show_store_on_map)
 
     def refresh(self):
-        adm = self.win.role == 'administrator'
+        adm = self.win.can_action('catalog.edit')
         for name in ('findStoresButton', 'addButton', 'editButton'):
             self.w(name).setVisible(adm)
         table = self.w('table')

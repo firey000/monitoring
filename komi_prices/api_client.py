@@ -43,6 +43,7 @@ class ApiClient:
 
     def __init__(self, base_url: str | None = None, timeout: float = 20):
         self.base_url = (base_url or api_base_url()).rstrip("/")
+        self.permissions: frozenset[str] = frozenset()
         self.timeout = timeout
         self.access_token: str | None = None
 
@@ -111,6 +112,12 @@ class ApiClient:
     def check_connection(self) -> None:
         self.request("healthz")
 
+    def _set_session(self, payload: dict[str, Any]) -> User:
+        """Права (SRS 1.2) приходят с сервером вместе с пользователем; клиент не выводит их из роли."""
+        user = payload.get("user", payload)
+        self.permissions = frozenset(str(item) for item in user.get("permissions", []))
+        return _user_from_payload(payload)
+
     def authenticate(self, login: str, password: str, totp_code: str | None = None) -> tuple[User | None, str | None]:
         body: dict[str, Any] = {"login": login, "password": password}
         if totp_code:
@@ -120,7 +127,7 @@ class ApiClient:
         except ApiClientError as error:
             return None, str(error)
         self.access_token = str(payload["access_token"])
-        return _user_from_payload(payload), None
+        return self._set_session(payload), None
 
     # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) --------------------------------------------
 
@@ -185,7 +192,7 @@ class ApiClient:
         except ApiClientError as error:
             return None, str(error)
         self.access_token = str(payload["access_token"])
-        return _user_from_payload(payload), None
+        return self._set_session(payload), None
 
     def logout(self) -> None:
         try:

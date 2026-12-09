@@ -17,7 +17,7 @@ class ProductsPage(BasePage):
         self.w('addButton').clicked.connect(lambda *_: self.open_product_form(None))
 
     def refresh(self):
-        adm = self.win.role == 'administrator'
+        adm = self.win.can_action('catalog.edit')
         self.w('addButton').setVisible(adm)
         cats = sorted({p['cat'] for p in DB['products'] if p['cat']})
         fill_combo(self.w('categoryCombo'), [(c, c) for c in cats], all_label='Все категории')

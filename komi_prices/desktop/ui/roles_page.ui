@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ui version="4.0">
+ <class>RolesPage</class>
+ <widget class="QWidget" name="RolesPage">
+  <layout class="QVBoxLayout" name="rolesRoot">
+   <item><widget class="QLabel" name="crumbLabel"><property name="text"><string>Администрирование → Роли и права</string></property></widget></item>
+   <item><widget class="QLabel" name="infoLabel"><property name="wordWrap"><bool>true</bool></property><property name="text"><string>Отметьте права для каждой роли. Изменения вступают в силу при следующем входе пользователя. У администратора нельзя снять управление пользователями, ролями и разделом «Администрирование».</string></property></widget></item>
+   <item><widget class="QTableWidget" name="matrixTable"/></item>
+   <item><layout class="QHBoxLayout" name="rolesButtons"><item><spacer name="rolesSpacer"><property name="orientation"><enum>Qt::Horizontal</enum></property></spacer></item><item><widget class="QPushButton" name="saveRoleButton"><property name="text"><string>Сохранить права</string></property></widget></item></layout></item>
+   <item><widget class="QLabel" name="noteLabel"/></item>
+  </layout>
+ </widget>
+ <resources/>
+ <connections/>
+</ui>
