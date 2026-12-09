@@ -130,7 +130,8 @@ def status(dsn: str, sql_dir: Path = SQL_DIR) -> list[dict]:
     ]
 
 
-_TRANSACTION_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT|END)\s*;\s*$", re.IGNORECASE | re.MULTILINE)
+# Только BEGIN; и COMMIT; верхнего уровня. END; не трогаем: это закрытие тела функции PL/pgSQL.
+_TRANSACTION_CONTROL = re.compile(r"^\s*(BEGIN|COMMIT)\s*;\s*$", re.IGNORECASE | re.MULTILINE)
 
 
 def _strip_transaction_control(script: str) -> str:
