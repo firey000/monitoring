@@ -118,3 +118,8 @@ source of the service that found it.
   Never sent to desktop clients.
 - `API_HOST` and `API_PORT`: listener address and port. `API_HOST` is restricted
   to loopback; use a separate HTTPS reverse proxy for remote clients.
+## Документация по внешним интеграциям
+
+Подробно: [`integrations.md`](integrations.md) (Nominatim, Geoapify, DaData, Росстат), HTTPS: [`https.md`](https.md).
+Схема OpenAPI и интерактивная страница доступны на `/api/v1/openapi.json` и `/api/v1/docs`.
+Ошибки 404 и 500 возвращаются в JSON с полем `detail`; для ошибки 500 добавляется `error_id`, по которому администратор находит запись в `logs/api.log`.
