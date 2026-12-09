@@ -22,6 +22,7 @@ HEADERS_SORTABLE = range(8)  # колонка 8 — действия, по не�
 
 class PricesPage(BasePage):
     ui_file = 'prices_page.ui'
+    export_selected = True
 
     def setup(self):
         self.period = PeriodRange(ALL_PERIODS)

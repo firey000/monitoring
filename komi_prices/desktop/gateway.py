@@ -102,6 +102,23 @@ class Gateway:
     def dashboard(self) -> dict[str, int]:
         return self.repo.dashboard()
 
+    # ---- статистика, кеш, журнал внешних запросов (пункты 1.7, 1.8, 4.5, 4.6 SRS) -----------
+
+    def dashboard_stats(self) -> dict[str, Any]:
+        return self.repo.dashboard_stats()
+
+    def external_requests(self, limit: int = 100) -> dict[str, Any]:
+        return self.repo.external_requests(limit)
+
+    def cache_overview(self, limit: int = 200) -> dict[str, Any]:
+        return self.repo.cache_overview(limit)
+
+    def cache_invalidate(self, cache_id: int | None = None, source_id: int | None = None) -> int:
+        return self.repo.cache_invalidate(cache_id, source_id)["deleted"]
+
+    def cache_purge_expired(self) -> int:
+        return self.repo.cache_purge_expired()["deleted"]
+
     def products(self) -> list[dict[str, Any]]:
         return [
             {
@@ -271,6 +288,7 @@ class Gateway:
 
     def search_stores(self, query: str, districts: list[dict[str, Any]]) -> list[dict[str, Any]]:
         result = self.repo.search_stores(query)
+        self.last_search_meta = {'from_cache': result.from_cache, 'received_at': result.received_at}
         found = []
         for store in result.stores:
             address = _text(store["address"])

@@ -227,6 +227,14 @@ def _csv_text(rows: list[Any]) -> str:
     return "\ufeff" + buffer.getvalue()
 
 
+def _int_arg(args: dict[str, Any], name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(args.get(name, default))
+    except (TypeError, ValueError):
+        raise HTTPException(status_code=422, detail=f"Параметр {name} должен быть числом.") from None
+    return max(low, min(high, value))
+
+
 def _values(args: dict[str, Any]) -> dict[str, Any]:
     value = args.get("values")
     if not isinstance(value, dict):
@@ -242,6 +250,35 @@ def _dispatch_rpc(
 ) -> Any:
     if operation == "dashboard":
         return repository.dashboard()
+    if operation == "dashboard_stats":
+        return repository.dashboard_stats()
+    if operation == "external_requests":
+        _require_roles(user, "administrator")
+        limit = _int_arg(args, "limit", 100, 1, 500)
+        return {
+            "summary": repository.external_request_summary(24),
+            "entries": repository.external_request_log(limit),
+        }
+    if operation == "cache_overview":
+        _require_roles(user, "administrator")
+        limit = _int_arg(args, "limit", 200, 1, 1000)
+        return {
+            "overview": repository.cache_overview(),
+            "entries": repository.cache_entries(limit),
+        }
+    if operation == "cache_invalidate":
+        _require_roles(user, "administrator")
+        cache_id = args.get("cache_id")
+        source_id = args.get("source_id")
+        return {
+            "deleted": repository.invalidate_cache(
+                _int_arg(args, "cache_id", 0, 1, 2**62) if cache_id is not None else None,
+                _int_arg(args, "source_id", 0, 1, 2**62) if source_id is not None else None,
+            )
+        }
+    if operation == "cache_purge_expired":
+        _require_roles(user, "administrator")
+        return {"deleted": repository.purge_expired_cache()}
     if operation == "products":
         return repository.products()
     if operation == "product_catalog":
@@ -343,6 +380,7 @@ def _dispatch_rpc(
         return {
             "stores": list(result.stores),
             "from_cache": result.from_cache,
+            "received_at": result.received_at,
         }
 
     if operation == "list_prices":

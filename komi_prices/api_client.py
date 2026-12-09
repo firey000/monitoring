@@ -340,6 +340,26 @@ class RemoteRepository:
     def dashboard(self):
         return self.client.rpc("dashboard")
 
+    def dashboard_stats(self):
+        return self.client.rpc("dashboard_stats")
+
+    def external_requests(self, limit: int = 100):
+        return self.client.rpc("external_requests", {"limit": limit})
+
+    def cache_overview(self, limit: int = 200):
+        return self.client.rpc("cache_overview", {"limit": limit})
+
+    def cache_invalidate(self, cache_id: int | None = None, source_id: int | None = None):
+        args: dict[str, Any] = {}
+        if cache_id is not None:
+            args["cache_id"] = cache_id
+        if source_id is not None:
+            args["source_id"] = source_id
+        return self.client.rpc("cache_invalidate", args)
+
+    def cache_purge_expired(self):
+        return self.client.rpc("cache_purge_expired")
+
     def products(self):
         return self.client.rpc("products")
 
@@ -507,4 +527,5 @@ class RemoteRepository:
         return StoreSearchResult(
             stores=tuple(payload["stores"]),
             from_cache=bool(payload["from_cache"]),
+            received_at=payload.get("received_at"),
         )

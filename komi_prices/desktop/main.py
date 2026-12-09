@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import sys
 
-from PySide6.QtCore import QTimer, Qt
+from PySide6.QtCore import QSettings, QTimer, Qt
 from PySide6.QtGui import QColor, QKeySequence, QShortcut
 from PySide6.QtWidgets import (
     QApplication, QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow,
@@ -25,6 +25,8 @@ from .data import ROLE_NAMES, load
 from .gateway import Gateway
 from .pages.admin_page import AdminPage
 from .pages.audit_page import AuditPage
+from .pages.cache_page import CachePage
+from .hotkeys_dialog import HotkeysDialog
 from .pages.logs_page import LogsPage
 from .pages.compare_page import ComparePage
 from .pages.dashboard_page import DashboardPage
@@ -50,6 +52,7 @@ ACCESS = {
     'import': ('administrator', 'operator'),
     'export': ('administrator', 'operator', 'analyst'),
     'admin': ('administrator',), 'audit': ('administrator',), 'logs': ('administrator',),
+    'cache': ('administrator',),
     'store_search': ('administrator',), 'trash': ('administrator',),
 }
 
@@ -59,8 +62,20 @@ MENU = [
     ('Справочники', [('products', 'Товары'), ('stores', 'Магазины'), ('districts', 'Районы'), ('trash', 'Корзина')]),
     ('Наблюдения', [('prices', 'История цен'), ('import', 'Импорт CSV'), ('export', 'Экспорт CSV')]),
     ('Анализ', [('compare', 'Сравнение цен'), ('map', 'Карта магазинов'), ('reports', 'Отчёты')]),
-    ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы')]),
+    ('Администрирование', [('admin', 'Пользователи'), ('audit', 'Журнал аудита'), ('logs', 'Журнал работы'), ('cache', 'Кеш API')]),
 ]
+
+
+# Действия и сочетания по умолчанию (пункт 3.5 SRS). Сохранённые в QSettings значения их переопределяют.
+HOTKEY_ACTIONS = (
+    ('search', 'Поиск на открытой странице', 'Ctrl+F'),
+    ('import', 'Открыть импорт CSV', 'Ctrl+I'),
+    ('export', 'Открыть экспорт CSV', 'Ctrl+E'),
+    ('save', 'Сохранить открытую форму', 'Ctrl+S'),
+    ('refresh', 'Обновить страницу', 'F5'),
+    ('sync', 'Синхронизировать: перечитать данные страницы', 'Ctrl+R'),
+    ('cache', 'Очистить устаревший кеш API (администратор)', 'Ctrl+K'),
+)
 
 
 STYLE = """
@@ -101,6 +116,7 @@ PAGE_CLASSES = {
     'store_search': StoreSearchPage, 'districts': DistrictsPage, 'prices': PricesPage,
     'import': ImportPage, 'export': ExportPage, 'compare': ComparePage, 'reports': ReportsPage,
     'map': MapPage, 'admin': AdminPage, 'audit': AuditPage, 'logs': LogsPage, 'trash': TrashPage,
+    'cache': CachePage,
 }
 
 
@@ -148,6 +164,8 @@ class MainWindow(QMainWindow):
         title = QLabel('Мониторинг цен Коми')
         title.setObjectName('title')
         self.top_user = QLabel()
+        keys_btn = QPushButton('Клавиши')
+        keys_btn.clicked.connect(lambda *_: self.open_hotkey_settings())
         twofa = QPushButton('2FA')
         twofa.setToolTip('Двухфакторная защита входа')
         twofa.clicked.connect(lambda *_: self.open_totp())
@@ -156,6 +174,7 @@ class MainWindow(QMainWindow):
         tl.addWidget(title)
         tl.addStretch()
         tl.addWidget(self.top_user)
+        tl.addWidget(keys_btn)
         tl.addWidget(twofa)
         tl.addWidget(logout)
         root.addWidget(self.topbar)
@@ -179,11 +198,7 @@ class MainWindow(QMainWindow):
         self.toast_timer.setSingleShot(True)
         self.toast_timer.timeout.connect(self.toast_lbl.hide)
 
-        QShortcut(QKeySequence('Ctrl+F'), self, activated=self.focus_search)
-        QShortcut(QKeySequence('Ctrl+I'), self, activated=lambda: self.hotkey_open('import'))
-        QShortcut(QKeySequence('Ctrl+E'), self, activated=lambda: self.hotkey_open('export'))
-        QShortcut(QKeySequence('Ctrl+S'), self, activated=self.hotkey_save)
-        QShortcut(QKeySequence('F5'), self, activated=self.hotkey_refresh)
+        self.setup_hotkeys()
 
         # Служебные страницы, доступные без входа
         for key, cls in (('login', LoginPage), ('forbidden', ForbiddenPage)):
@@ -373,6 +388,76 @@ class MainWindow(QMainWindow):
         """F5: обновить данные текущей страницы."""
         if self.user and self.screen in self.pages and self.screen != 'login':
             self.show_page(self.screen)
+
+    # ---- настраиваемые горячие клавиши и действия сочетаний (пункт 3.5 SRS) ----------------
+
+    def setup_hotkeys(self):
+        handlers = {
+            'search': self.focus_search,
+            'import': lambda: self.hotkey_open('import'),
+            'export': lambda: self.hotkey_open('export'),
+            'save': self.hotkey_save,
+            'refresh': self.hotkey_refresh,
+            'sync': self.hotkey_sync,
+            'cache': self.hotkey_cache_purge,
+        }
+        self.shortcuts = {
+            key: QShortcut(QKeySequence(), self, activated=handler) for key, handler in handlers.items()
+        }
+        QShortcut(QKeySequence('Ctrl+,'), self, activated=self.open_hotkey_settings)
+        self.apply_hotkeys()
+
+    @staticmethod
+    def _settings() -> QSettings:
+        return QSettings('KomiPriceMonitor', 'MonitoringDesktop')
+
+    def hotkey_bindings(self) -> dict[str, str]:
+        settings = self._settings()
+        result = {}
+        for key, _label, default in HOTKEY_ACTIONS:
+            value = settings.value(f'hotkeys/{key}', None)
+            result[key] = default if value is None else str(value)
+        return result
+
+    def apply_hotkeys(self):
+        for key, sequence in self.hotkey_bindings().items():
+            self.shortcuts[key].setKey(QKeySequence(sequence))
+
+    def open_hotkey_settings(self):
+        if not self.user or self.screen == 'login':
+            return
+        defaults = {key: default for key, _label, default in HOTKEY_ACTIONS}
+        dlg = HotkeysDialog(self, HOTKEY_ACTIONS, self.hotkey_bindings(), defaults)
+        self._hotkey_dialog = dlg
+        dlg.accepted.connect(lambda: self.save_hotkeys(dlg.values()))
+        dlg.open()
+
+    def save_hotkeys(self, values):
+        settings = self._settings()
+        for key, sequence in values.items():
+            settings.setValue(f'hotkeys/{key}', sequence)
+        self.apply_hotkeys()
+        self.toast('Горячие клавиши сохранены', 'ok')
+
+    def hotkey_sync(self):
+        """Ctrl+R: перечитать данные открытой страницы с сервера."""
+        if not self.user or self.screen == 'login':
+            return
+        page = self.pages.get(self.screen)
+        if page is not None:
+            page.refresh()
+        self.toast('Данные страницы перечитаны с сервера', 'ok')
+
+    def hotkey_cache_purge(self):
+        """Ctrl+K: удалить устаревшие записи кеша API (только администратор)."""
+        if not self.user or not self.can('cache'):
+            return
+        try:
+            deleted = self.gw.cache_purge_expired()
+        except (ApiClientError, StoreSearchError) as error:
+            self.toast(str(error), 'err')
+            return
+        self.toast(f'Удалено устаревших записей кеша: {deleted}', 'ok')
 
     def focus_search(self):
         if self.stack.currentWidget() is None:

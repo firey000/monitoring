@@ -1,9 +1,14 @@
 """Журнал работы программы (только администратор): уровни, поиск по тексту, обновление."""
+import csv
+
+from PySide6.QtWidgets import QBoxLayout, QFileDialog, QPushButton
+
 from ...api_client import ApiClientError
 from .base import BasePage, fill_table
 
 LEVEL_CHOICES = ('DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL')
 ROW_LIMIT = 200
+EXPORT_LIMIT = 500
 
 
 class LogsPage(BasePage):
@@ -17,6 +22,31 @@ class LogsPage(BasePage):
         combo.currentIndexChanged.connect(lambda _i: self.refresh())
         self.w('searchEdit').textChanged.connect(lambda _t: self.refresh())
         self.w('refreshLogButton').clicked.connect(lambda *_: self.reload_with_feedback())
+        export = QPushButton('Экспорт журнала (CSV)')
+        export.setObjectName('exportLogButton')
+        export.clicked.connect(lambda *_: self.export_csv())
+        layout = self.w('refreshLogButton').parentWidget().layout()
+        (layout if isinstance(layout, QBoxLayout) else self.ui.layout()).addWidget(export)
+
+    def export_csv(self):
+        """Экспорт записей с текущими фильтрами уровня и поиска (пункт 4.8 SRS: экспорт)."""
+        level = self.w('levelFilter').currentData()
+        query = self.w('searchEdit').text().strip()
+        path, _ = QFileDialog.getSaveFileName(self, 'Экспорт журнала', 'журнал_работы.csv', 'CSV (*.csv)')
+        if not path:
+            return
+        try:
+            data = self.win.gw.work_log(level=level, query=query or None, limit=EXPORT_LIMIT)
+        except ApiClientError as error:
+            self.win.toast(str(error), 'err')
+            return
+        entries = data.get('entries', [])
+        with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
+            writer = csv.writer(handle, delimiter=';')
+            writer.writerow(['Время', 'Уровень', 'Модуль', 'Сообщение'])
+            for entry in entries:
+                writer.writerow([entry['time'], entry['level'], entry['logger'], entry['message']])
+        self.win.toast(f'Экспортировано записей журнала: {len(entries)}', 'ok')
 
     def reload_with_feedback(self):
         self.refresh()

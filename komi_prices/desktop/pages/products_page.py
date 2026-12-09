@@ -9,6 +9,7 @@ DEFAULT_UNITS = ('шт.', 'кг', 'л', 'упак.')
 
 class ProductsPage(BasePage):
     ui_file = 'products_page.ui'
+    export_selected = True
 
     def setup(self):
         self.w('searchEdit').textChanged.connect(lambda *_: self._apply_search())

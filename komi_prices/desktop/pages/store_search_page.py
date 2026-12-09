@@ -3,6 +3,8 @@
 Переход: поиск → список магазинов → форма с предзаполненными полями (src = «OpenStreetMap Nominatim»).
 Запросы идут через сервер приложения, результаты кешируются на сервере на 24 часа.
 """
+from datetime import datetime
+
 from ..data import DB
 from ...models import StoreSearchError
 from ...api_client import ApiClientError
@@ -34,7 +36,22 @@ class StoreSearchPage(BasePage):
             return
         self.win.search_results = results
         self._render()
+        self._show_source(len(results))
         self.win.toast(f'Найдено: {len(results)}', 'info')
+
+    def _show_source(self, count):
+        """Источник данных и время ответа (пункт 1.8 SRS): из кеша или запрошено сейчас."""
+        meta = getattr(self.win.gw, 'last_search_meta', None) or {}
+        text = f'Найдено: {count}' if count else 'Ничего не найдено'
+        when = meta.get('received_at')
+        if when:
+            try:
+                stamp = datetime.fromisoformat(str(when)).strftime('%d.%m.%Y %H:%M')
+            except ValueError:
+                stamp = str(when)
+            origin = 'из кеша' if meta.get('from_cache') else 'получено сейчас'
+            text += f'. Источник: © OpenStreetMap contributors (ODbL), {origin}, ответ от {stamp}'
+        self.w('infoLabel').setText(text)
 
     def _render(self):
         results = self.win.search_results

@@ -22,10 +22,18 @@ class User:
 
 
 class StoreSearchError(RuntimeError):
-    """Безопасное для пользователя сообщение об ошибке поиска."""
+    """Безопасное для пользователя сообщение об ошибке поиска.
+
+    kind: 'error' | 'rate_limited' | 'timeout' — попадает в журнал запросов (пункт 1.7 SRS).
+    """
+
+    def __init__(self, message: str = '', kind: str = 'error') -> None:
+        super().__init__(message)
+        self.kind = kind
 
 
 @dataclass(frozen=True)
 class StoreSearchResult:
     stores: tuple[dict[str, str | float | None], ...]
     from_cache: bool
+    received_at: str | None = None  # время получения ответа источника (пункт 1.8 SRS)

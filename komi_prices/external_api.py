@@ -56,6 +56,12 @@ class RateLimiter:
 _RATE_LIMITER = RateLimiter(MIN_REQUEST_INTERVAL_SECONDS)
 
 
+def _utc_now_iso() -> str:
+    from datetime import datetime, timezone
+
+    return datetime.now(timezone.utc).replace(tzinfo=None).isoformat(timespec="seconds")
+
+
 def normalize_nominatim_response(payload: object) -> tuple[dict[str, str | float | None], ...]:
     if not isinstance(payload, list):
         raise StoreSearchError("Nominatim вернул ответ в неизвестном формате.")
@@ -121,14 +127,39 @@ class StoreSearchService:
         if cached is not None:
             body = cached["response_body"]
             if isinstance(body, dict) and isinstance(body.get("items"), list):
-                return StoreSearchResult(tuple(body["items"]), from_cache=True)
+                received = cached.get("received_at")
+                return StoreSearchResult(
+                    tuple(body["items"]),
+                    from_cache=True,
+                    received_at=received.isoformat(timespec="seconds") if received else None,
+                )
 
-        payload = self._request(normalized)
+        started = time.monotonic()
+        try:
+            payload = self._request(normalized)
+        except StoreSearchError as error:
+            self._record("error" if error.kind == "error" else error.kind, started, str(error))
+            raise
+        self._record("ok", started, "")
         stores = normalize_nominatim_response(payload)
         self.repository.store_api_cache(
             source_id, request_key, {"items": list(stores)}, CACHE_TTL_SECONDS
         )
-        return StoreSearchResult(stores, from_cache=False)
+        return StoreSearchResult(
+            stores, from_cache=False, received_at=_utc_now_iso()
+        )
+
+    def _record(self, outcome: str, started: float, message: str) -> None:
+        """Фиксирует запрос к сервису в журнале (пункт 1.7 SRS). Сбой журнала не ломает поиск."""
+        duration_ms = int((time.monotonic() - started) * 1000)
+        logger = logging.getLogger("komi_prices.external")
+        logger.info("Nominatim: %s за %d мс%s", outcome, duration_ms, f" — {message}" if message else "")
+        try:
+            self.repository.record_external_request(
+                "nominatim", "search", outcome, duration_ms, message=message
+            )
+        except Exception:  # noqa: BLE001 — журнал вторичен
+            logger.warning("Не удалось записать запрос Nominatim в журнал БД", exc_info=True)
 
     @staticmethod
     def _request_key(query: str) -> str:
@@ -158,19 +189,20 @@ class StoreSearchService:
         except HTTPError as error:
             if error.code == 429:
                 raise StoreSearchError(
-                    "Сервис поиска временно ограничил число запросов. Повторите через минуту."
+                    "Сервис поиска временно ограничил число запросов. Повторите через минуту.",
+                    kind="rate_limited",
                 ) from None
             raise StoreSearchError(
                 f"Сервис поиска вернул HTTP {error.code}. Повторите запрос позже."
             ) from None
         except URLError as error:
             if isinstance(error.reason, TimeoutError):
-                raise StoreSearchError("Сервис поиска не ответил за 15 секунд.") from None
+                raise StoreSearchError("Сервис поиска не ответил за 15 секунд.", kind="timeout") from None
             raise StoreSearchError(
                 "Не удалось связаться с сервисом поиска. Проверьте интернет-соединение."
             ) from None
         except TimeoutError:
-            raise StoreSearchError("Сервис поиска не ответил за 15 секунд.") from None
+            raise StoreSearchError("Сервис поиска не ответил за 15 секунд.", kind="timeout") from None
         if len(raw_body) > MAX_RESPONSE_BYTES:
             raise StoreSearchError("Ответ сервиса поиска превышает допустимый размер.")
         try:
@@ -487,8 +519,13 @@ def search_combined(
 
     items: list[dict[str, str | float | None]] = []
     nominatim_error: StoreSearchError | None = None
+    # from_cache и дата относятся к основному источнику (Nominatim), пункт 1.8 SRS.
+    nominatim_cached = False
+    nominatim_received: str | None = None
     try:
         result = StoreSearchService(repository, nominatim_url, contact).search_stores(normalized)
+        nominatim_cached = result.from_cache
+        nominatim_received = result.received_at
         nominatim_source = repository.ensure_search_source()
         for store in result.stores:
             items.append({**store, "source_id": nominatim_source, "provider": "nominatim"})
@@ -519,4 +556,6 @@ def search_combined(
 
     if not items and nominatim_error is not None:
         raise nominatim_error
-    return StoreSearchResult(tuple(items), from_cache=False)
+    return StoreSearchResult(
+        tuple(items), from_cache=nominatim_cached, received_at=nominatim_received
+    )

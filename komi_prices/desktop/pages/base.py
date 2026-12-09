@@ -1,11 +1,13 @@
 """Базовый класс страницы: загружает .ui-файл из папки ui/ и даёт общие функции для таблиц, кнопок и бейджей."""
+import csv
 import os
 
 from PySide6.QtCore import QFile, Qt
 from PySide6.QtGui import QColor
 from PySide6.QtUiTools import QUiLoader
 from PySide6.QtWidgets import (
-    QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget,
+    QBoxLayout, QFileDialog, QHBoxLayout, QHeaderView, QLabel, QPushButton, QTableWidget,
+    QTableWidgetItem, QVBoxLayout, QWidget,
 )
 
 from ...paths import resource_root
@@ -23,6 +25,7 @@ class BasePage(QWidget):
     """Страница-обёртка: грузит ui_file и даёт доступ к виджетам по objectName."""
 
     ui_file = ''
+    export_selected = False  # True: над таблицей появляется «Экспорт выделенных строк» (пункт 3.6)
 
     def __init__(self, win):
         super().__init__()
@@ -40,7 +43,24 @@ class BasePage(QWidget):
         for table in self.ui.findChildren(QTableWidget):
             header = table.horizontalHeader()
             header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+            header.setSectionsMovable(True)  # порядок колонок меняется перетаскиванием
+        if self.export_selected:
+            self._add_export_selected_button()
         self.setup()
+
+    def _add_export_selected_button(self):
+        table = self.ui.findChild(QTableWidget, 'table')
+        if table is None:
+            return
+        button_ = QPushButton('Экспорт выделенных строк')
+        button_.setObjectName('exportSelectedButton')
+        stem = self.ui_file.replace('_page.ui', '') or 'выделенные_строки'
+        button_.clicked.connect(lambda *_: export_selected_rows(self.win, table, stem))
+        layout = table.parentWidget().layout() if table.parentWidget() else None
+        if isinstance(layout, QBoxLayout):
+            layout.insertWidget(layout.indexOf(table), button_)
+        else:
+            self.ui.layout().addWidget(button_)
 
     def w(self, name):
         obj = self.ui.findChild(QWidget, name)
@@ -82,6 +102,30 @@ def fill_table(table, rows, keys=None, row_height=34):
                 table.setItem(r, c, item)
         table.setRowHeight(r, row_height)
     table.setUpdatesEnabled(True)
+
+
+def export_selected_rows(win, table, stem='выделенные_строки'):
+    """Экспорт выделенных строк в CSV (пункт 3.6 SRS). Колонки идут в порядке, как на экране."""
+    rows = sorted({index.row() for index in table.selectionModel().selectedRows()})
+    if not rows:
+        win.toast('Выделите строки в таблице', 'err')
+        return
+    path, _ = QFileDialog.getSaveFileName(win, 'Экспорт выделенных строк', f'{stem}.csv', 'CSV (*.csv)')
+    if not path:
+        return
+    header = table.horizontalHeader()
+    columns = [header.logicalIndex(visual) for visual in range(table.columnCount())]
+    titles = []
+    for column in columns:
+        item = table.horizontalHeaderItem(column)
+        titles.append(item.text() if item else '')
+    with open(path, 'w', encoding='utf-8-sig', newline='') as handle:
+        writer = csv.writer(handle, delimiter=';')
+        writer.writerow(titles)
+        for row in rows:
+            writer.writerow([table.item(row, column).text() if table.item(row, column) else ''
+                             for column in columns])
+    win.toast(f'Экспортировано строк: {len(rows)}', 'ok')
 
 
 def row_key(table, row):

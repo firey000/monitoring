@@ -178,6 +178,128 @@ class Repository:
             ).fetchone()
         return dict(row)
 
+    # ---- запросы к внешним API, кеш, статистика дашборда (пункты 1.7, 1.8, 4.5, 4.6 SRS) ----
+
+    def record_external_request(
+        self, service: str, operation: str, outcome: str, duration_ms: int,
+        http_code: int | None = None, message: str = "",
+    ) -> None:
+        with self.database.transaction() as connection:
+            connection.execute(
+                """
+                INSERT INTO external_request_log
+                    (service, operation, outcome, http_code, duration_ms, message)
+                VALUES (%s, %s, %s, %s, %s, %s)
+                """,
+                (service, operation, outcome, http_code, max(0, int(duration_ms)), (message or "")[:300]),
+            )
+
+    def external_request_summary(self, hours: int = 24) -> dict[str, int]:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT count(*) AS requests,
+                       count(*) FILTER (WHERE outcome <> 'ok') AS errors,
+                       count(*) FILTER (WHERE outcome = 'rate_limited') AS rate_limited,
+                       count(*) FILTER (WHERE outcome = 'timeout') AS timeouts
+                FROM external_request_log
+                WHERE created_at >= CURRENT_TIMESTAMP - make_interval(hours => %s)
+                """,
+                (hours,),
+            ).fetchone()
+        return dict(row)
+
+    def external_request_log(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT request_id, service, operation, outcome, http_code, duration_ms,
+                       message, created_at
+                FROM external_request_log
+                ORDER BY created_at DESC, request_id DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+
+    def cache_overview(self) -> dict[str, Any]:
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                """
+                SELECT count(*) AS entries,
+                       count(*) FILTER (WHERE expires_at <= CURRENT_TIMESTAMP) AS expired,
+                       coalesce(sum(pg_column_size(response_body)), 0) AS size_bytes,
+                       min(received_at) AS oldest_at,
+                       max(received_at) AS newest_at
+                FROM api_cache
+                """
+            ).fetchone()
+        return dict(row)
+
+    def cache_entries(self, limit: int = 200) -> list[dict[str, Any]]:
+        with self.database.transaction() as connection:
+            return connection.execute(
+                """
+                SELECT c.cache_id, c.source_id, s.name AS source_name,
+                       left(c.request_key, 40) AS request_short,
+                       c.status, c.received_at, c.expires_at,
+                       pg_column_size(c.response_body) AS size_bytes,
+                       greatest(0, floor(extract(epoch FROM c.expires_at - CURRENT_TIMESTAMP)))::bigint
+                           AS ttl_seconds
+                FROM api_cache AS c
+                JOIN data_source AS s ON s.source_id = c.source_id
+                ORDER BY c.received_at DESC, c.cache_id DESC
+                LIMIT %s
+                """,
+                (limit,),
+            ).fetchall()
+
+    def invalidate_cache(self, cache_id: int | None = None, source_id: int | None = None) -> int:
+        """Выборочная инвалидация: одна запись, все записи источника или весь кеш (пункт 4.5 SRS)."""
+        with self.database.transaction() as connection:
+            if cache_id is not None:
+                cursor = connection.execute("DELETE FROM api_cache WHERE cache_id = %s", (cache_id,))
+            elif source_id is not None:
+                cursor = connection.execute("DELETE FROM api_cache WHERE source_id = %s", (source_id,))
+            else:
+                cursor = connection.execute("DELETE FROM api_cache")
+            return cursor.rowcount
+
+    def purge_expired_cache(self) -> int:
+        with self.database.transaction() as connection:
+            cursor = connection.execute(
+                "DELETE FROM api_cache WHERE expires_at <= CURRENT_TIMESTAMP"
+            )
+            return cursor.rowcount
+
+    def dashboard_stats(self) -> dict[str, Any]:
+        """Счётчики и ряды за 14 дней для дашборда (пункт 4.6 SRS)."""
+        with self.database.transaction() as connection:
+            totals = connection.execute(
+                """
+                SELECT (SELECT count(*) FROM price_observation) AS observations,
+                       (SELECT count(*) FROM import_batch) AS imports,
+                       (SELECT count(*) FROM user_account WHERE is_active) AS users,
+                       (SELECT count(*) FROM product WHERE is_active) AS products,
+                       (SELECT count(*) FROM store WHERE is_active) AS stores
+                """
+            ).fetchone()
+            series = connection.execute(
+                """
+                SELECT d::date AS day,
+                       (SELECT count(*) FROM import_batch b
+                         WHERE b.started_at::date = d::date) AS imports,
+                       (SELECT count(*) FROM external_request_log e
+                         WHERE e.created_at::date = d::date AND e.outcome <> 'ok') AS api_errors
+                FROM generate_series(CURRENT_DATE - 13, CURRENT_DATE, interval '1 day') AS d
+                ORDER BY d
+                """
+            ).fetchall()
+        result = dict(totals)
+        result["api_errors_24h"] = self.external_request_summary(24)["errors"]
+        result["series"] = [dict(row) for row in series]
+        return result
+
     def products(self) -> list[dict[str, Any]]:
         with self.database.transaction() as connection:
             return connection.execute(

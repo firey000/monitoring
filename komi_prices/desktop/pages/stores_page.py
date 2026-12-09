@@ -9,6 +9,7 @@ from .base import BasePage, badge, connect_store_links, fill_table, filter_table
 
 class StoresPage(BasePage):
     ui_file = 'stores_page.ui'
+    export_selected = True
 
     def setup(self):
         self.w('searchEdit').textChanged.connect(lambda t: filter_table(self.w('table'), t))
