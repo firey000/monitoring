@@ -108,8 +108,12 @@ class StoreSearchService:
         base_url: str = NOMINATIM_DEFAULT_URL,
         contact: str = "",
         rate_limiter: RateLimiter | None = None,
+        timeout: int = 15,
+        retries: int = 0,
     ) -> None:
         self.repository = repository
+        self.timeout = timeout
+        self.retries = retries
         self.base_url = base_url
         self.user_agent = f"KomiPriceMonitor/1.0 ({contact.strip() or 'contact not set'})"
         self.rate_limiter = rate_limiter or _RATE_LIMITER
@@ -184,7 +188,7 @@ class StoreSearchService:
         )
         self.rate_limiter.wait()
         try:
-            with urlopen(request, timeout=15) as response:
+            with _retry_open(lambda r, t: urlopen(r, timeout=t), request, self.timeout, self.retries) as response:
                 raw_body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             if error.code == 429:
@@ -197,12 +201,12 @@ class StoreSearchService:
             ) from None
         except URLError as error:
             if isinstance(error.reason, TimeoutError):
-                raise StoreSearchError("Сервис поиска не ответил за 15 секунд.", kind="timeout") from None
+                raise StoreSearchError(f"Сервис поиска не ответил за {self.timeout} секунд.", kind="timeout") from None
             raise StoreSearchError(
                 "Не удалось связаться с сервисом поиска. Проверьте интернет-соединение."
             ) from None
         except TimeoutError:
-            raise StoreSearchError("Сервис поиска не ответил за 15 секунд.", kind="timeout") from None
+            raise StoreSearchError(f"Сервис поиска не ответил за {self.timeout} секунд.", kind="timeout") from None
         if len(raw_body) > MAX_RESPONSE_BYTES:
             raise StoreSearchError("Ответ сервиса поиска превышает допустимый размер.")
         try:
@@ -236,6 +240,23 @@ DUPLICATE_DISTANCE_METERS = 50.0
 
 
 GEOAPIFY_BULK_TIMEOUT_SECONDS = 90
+
+
+def _retry_open(opener, request: Request, timeout: float, retries: int):
+    """Открывает запрос с повторами (SRS 4.4 REC). Повторяются сетевые сбои, таймауты, ответы 5xx и 429.
+    Ошибки 4xx (например, неверный ключ) не повторяются. Исключение, как у urlopen, пробрасывается дальше."""
+    attempt = 0
+    while True:
+        try:
+            return opener(request, timeout)
+        except HTTPError as error:
+            if (error.code < 500 and error.code != 429) or attempt >= retries:
+                raise
+        except (URLError, TimeoutError, OSError):
+            if attempt >= retries:
+                raise
+        attempt += 1
+        time.sleep(min(0.5 * attempt, 3))
 
 
 def _is_complete_json(buffer: bytearray) -> bool:
@@ -308,8 +329,12 @@ class GeoapifyPlacesService:
         api_key: str,
         base_url: str = GEOAPIFY_URL,
         rate_limiter: RateLimiter | None = None,
+        timeout: int = 15,
+        retries: int = 0,
     ) -> None:
         self.repository = repository
+        self.timeout = timeout
+        self.retries = retries
         self.api_key = api_key
         self.base_url = base_url
         self.rate_limiter = rate_limiter or _RATE_LIMITER
@@ -355,11 +380,11 @@ class GeoapifyPlacesService:
     def fetch_city_places(self, latitude: float, longitude: float) -> tuple[dict[str, str | float | None], ...]:
         """Все места категорий в радиусе вокруг точки, без кеша (для пакетной загрузки)."""
         return normalize_geoapify_response(
-            self._request(latitude, longitude, limit=500, timeout=GEOAPIFY_BULK_TIMEOUT_SECONDS)
+            self._request(latitude, longitude, limit=500, timeout=max(GEOAPIFY_BULK_TIMEOUT_SECONDS, self.timeout))
         )
 
     def _request(
-        self, latitude: float, longitude: float, limit: int = GEOAPIFY_LIMIT, timeout: int = 15
+        self, latitude: float, longitude: float, limit: int = GEOAPIFY_LIMIT, timeout: int | None = None
     ) -> object:
         parameters = urlencode(
             {
@@ -376,7 +401,8 @@ class GeoapifyPlacesService:
         )
         self.rate_limiter.wait()
         try:
-            with _open_ipv4(request, timeout) as response:
+            timeout = self.timeout if timeout is None else timeout
+            with _retry_open(_open_ipv4, request, timeout, self.retries) as response:
                 raw_body = _read_json_body(response)
         except HTTPError as error:
             if error.code in (401, 403):
@@ -446,9 +472,11 @@ logger = logging.getLogger("komi_prices.external")
 
 
 class DaDataAddressService:
-    def __init__(self, api_key: str, base_url: str = DADATA_URL) -> None:
+    def __init__(self, api_key: str, base_url: str = DADATA_URL, timeout: int = 10, retries: int = 0) -> None:
         self.api_key = api_key
         self.base_url = base_url
+        self.timeout = timeout
+        self.retries = retries
 
     def locate(self, address: str) -> tuple[float, float] | None:
         """Координаты первого подходящего адреса или None, если сервис ничего не нашёл."""
@@ -464,7 +492,7 @@ class DaDataAddressService:
             },
         )
         try:
-            with urlopen(request, timeout=10) as response:
+            with _retry_open(lambda r, t: urlopen(r, timeout=t), request, self.timeout, self.retries) as response:
                 raw_body = response.read(MAX_RESPONSE_BYTES + 1)
         except HTTPError as error:
             raise StoreSearchError(
@@ -510,6 +538,10 @@ def search_combined(
     contact: str,
     geoapify_key: str = "",
     geoapify_url: str = GEOAPIFY_URL,
+    nominatim_timeout: int = 15,
+    nominatim_retries: int = 0,
+    geoapify_timeout: int = 15,
+    geoapify_retries: int = 0,
 ) -> StoreSearchResult:
     normalized = query.strip()
     if len(normalized) < 2:
@@ -523,7 +555,9 @@ def search_combined(
     nominatim_cached = False
     nominatim_received: str | None = None
     try:
-        result = StoreSearchService(repository, nominatim_url, contact).search_stores(normalized)
+        result = StoreSearchService(
+            repository, nominatim_url, contact, timeout=nominatim_timeout, retries=nominatim_retries
+        ).search_stores(normalized)
         nominatim_cached = result.from_cache
         nominatim_received = result.received_at
         nominatim_source = repository.ensure_search_source()
@@ -534,7 +568,9 @@ def search_combined(
 
     if geoapify_key:
         try:
-            service = GeoapifyPlacesService(repository, geoapify_key, geoapify_url)
+            service = GeoapifyPlacesService(
+                repository, geoapify_key, geoapify_url, timeout=geoapify_timeout, retries=geoapify_retries
+            )
             geo_places = service.search(normalized)
             geo_source = repository.ensure_external_source(GEOAPIFY_SOURCE_NAME, GEOAPIFY_SOURCE_URL)
             for place in geo_places:

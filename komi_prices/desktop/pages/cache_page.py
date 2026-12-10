@@ -6,6 +6,8 @@
 """
 from datetime import datetime
 
+from PySide6.QtWidgets import QBoxLayout, QPushButton
+
 from ...api_client import ApiClientError
 from ..dialogs import ConfirmDialog
 from .base import BasePage, fill_table, row_key
@@ -57,6 +59,13 @@ class CachePage(BasePage):
         self.w('purgeButton').clicked.connect(lambda *_: self.purge_expired())
         self.w('deleteButton').clicked.connect(lambda *_: self.delete_selected())
         self.w('clearAllButton').clicked.connect(lambda *_: self.clear_all())
+        # Настройки внешних API (SRS 4.4 REC): рядом с кнопками кеша, по праву cache.manage
+        self.api_btn = QPushButton('Внешние API')
+        self.api_btn.setObjectName('externalApiButton')
+        self.api_btn.clicked.connect(lambda *_: self.open_external_services())
+        bar = self.w('refreshCacheButton').parentWidget().layout()
+        if isinstance(bar, QBoxLayout):
+            bar.addWidget(self.api_btn)
         cache = self.w('cacheTable')
         cache.setColumnCount(6)
         cache.setHorizontalHeaderLabels(
@@ -66,7 +75,12 @@ class CachePage(BasePage):
         log.setHorizontalHeaderLabels(['Время', 'Сервис', 'Исход', 'HTTP', 'мс', 'Сообщение'])
 
     def refresh(self):
+        self.api_btn.setVisible(self.win.can_action('cache.manage'))
         self.load()
+
+    def open_external_services(self):
+        from ..external_dialog import ExternalServicesDialog
+        ExternalServicesDialog(self.win).exec()
 
     def reload_with_feedback(self):
         self.load()

@@ -25,11 +25,13 @@ class GeoImportError(RuntimeError):
     """Безопасное для пользователя сообщение о невозможности загрузки."""
 
 
-def import_geoapify_stores(repository: Repository, api_key: str, user_id: int) -> dict[str, Any]:
+def import_geoapify_stores(
+    repository: Repository, api_key: str, user_id: int, timeout: int = 15, retries: int = 0
+) -> dict[str, Any]:
     if not api_key:
         raise GeoImportError("Не задан GEOAPIFY_API_KEY в .env на сервере API.")
     districts = {row["name"]: row["district_id"] for row in repository.district_catalog()}
-    service = GeoapifyPlacesService(repository, api_key)
+    service = GeoapifyPlacesService(repository, api_key, timeout=timeout, retries=retries)
     report: list[dict[str, Any]] = []
     total_added = 0
     total_skipped = 0

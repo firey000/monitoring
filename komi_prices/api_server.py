@@ -37,19 +37,18 @@ from .config import (
     api_token_secret,
     database_url,
     dadata_api_key,
-    geoapify_api_key,
-    nominatim_contact,
-    nominatim_url,
     api_ssl_files,
 )
 from .database import Database
 from .geo_import import GeoImportError, import_geoapify_stores
 from .external_api import (
+    DADATA_URL,
     DaDataAddressService,
     StoreSearchError,
     search_combined,
 )
 from .repository import Repository
+from .service_settings import ServiceConfig, load_all, probe, public_view, save as save_service
 from .user_security import UserSecurity
 
 logger = logging.getLogger("komi_prices.api")
@@ -158,7 +157,7 @@ def _optional_coordinate(value: Any, minimum: float, maximum: float) -> float | 
     return number
 
 
-def _fill_missing_coordinates(values: dict[str, Any]) -> None:
+def _fill_missing_coordinates(values: dict[str, Any], dadata: "ServiceConfig | None" = None) -> None:
     """Если координаты не указаны, определяет их по адресу через DaData (ключ только на сервере).
 
     Координаты, введённые пользователем, не меняются. Если DaData недоступен, магазин
@@ -168,11 +167,14 @@ def _fill_missing_coordinates(values: dict[str, Any]) -> None:
     values["longitude"] = _optional_coordinate(values.get("longitude"), -180, 180)
     if values["latitude"] is not None and values["longitude"] is not None:
         return
-    key = dadata_api_key()
-    if not key:
+    key = dadata.api_key if dadata else dadata_api_key()
+    if not key or (dadata is not None and not dadata.enabled):
         return
     try:
-        located = DaDataAddressService(key).locate(values["address"])
+        located = DaDataAddressService(
+            key, dadata.base_url if dadata else DADATA_URL,
+            timeout=dadata.timeout if dadata else 10, retries=dadata.retries if dadata else 0,
+        ).locate(values["address"])
     except StoreSearchError as error:
         logger.warning("DaData: %s", error)
         return
@@ -337,7 +339,7 @@ def _dispatch_rpc(
                 raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
         values["district_id"] = int(values["district_id"])
         values["source_id"] = int(values["source_id"])
-        _fill_missing_coordinates(values)
+        _fill_missing_coordinates(values, load_all(repository.database)['dadata'])
         store_id = _as_id(args, "store_id", optional=True)
         return repository.save_store(user.user_id, values, store_id)
     if operation == "set_store_active":
@@ -381,7 +383,10 @@ def _dispatch_rpc(
     if operation == "import_geoapify_stores":
         _require_permission(repository, user, "store_search.run")
         try:
-            return import_geoapify_stores(repository, geoapify_api_key(), user.user_id)
+            cfg = load_all(repository.database)['geoapify']
+            if not cfg.enabled:
+                raise GeoImportError("Сервис Geoapify отключён в настройках внешних API.")
+            return import_geoapify_stores(repository, cfg.api_key, user.user_id, cfg.timeout, cfg.retries)
         except GeoImportError as error:
             raise HTTPException(status_code=409, detail=str(error)) from None
         except StoreSearchError as error:
@@ -391,12 +396,20 @@ def _dispatch_rpc(
         if not isinstance(query, str):
             raise HTTPException(status_code=422, detail="Укажите текст поиска.")
         try:
+            cfgs = load_all(repository.database)
+            nom, geo = cfgs['nominatim'], cfgs['geoapify']
+            if not nom.enabled:
+                raise StoreSearchError("Поиск магазинов отключён в настройках внешних API.")
             result = search_combined(
                 repository,
                 query,
-                nominatim_url=nominatim_url(),
-                contact=nominatim_contact(),
-                geoapify_key=geoapify_api_key(),
+                nominatim_url=nom.base_url,
+                contact=nom.contact,
+                geoapify_key=geo.api_key if geo.enabled else "",
+                nominatim_timeout=nom.timeout,
+                nominatim_retries=nom.retries,
+                geoapify_timeout=geo.timeout,
+                geoapify_retries=geo.retries,
             )
         except StoreSearchError as error:
             raise HTTPException(status_code=502, detail=str(error)) from None
@@ -528,6 +541,22 @@ def _dispatch_rpc(
             raise HTTPException(status_code=422, detail="Поле published должно быть true или false.")
         repository.set_district_published(user.user_id, _as_id(args, "district_id"), published)
         return {"saved": True}
+    if operation == "external_services":
+        _require_permission(repository, user, "cache.manage")
+        return public_view(repository.database)
+    if operation == "save_external_service":
+        _require_permission(repository, user, "cache.manage")
+        code = args.get("service_code")
+        if not isinstance(code, str):
+            raise HTTPException(status_code=422, detail="Укажите сервис.")
+        save_service(repository.database, code, args, user.user_id)
+        return {"saved": True}
+    if operation == "test_external_service":
+        _require_permission(repository, user, "cache.manage")
+        code = args.get("service_code")
+        if not isinstance(code, str):
+            raise HTTPException(status_code=422, detail="Укажите сервис.")
+        return probe(repository.database, code)
     if operation == "user_access":
         _require_permission(repository, user, "users.manage")
         return UserSecurity(repository.database).access_settings(_as_id(args, "target_id"))

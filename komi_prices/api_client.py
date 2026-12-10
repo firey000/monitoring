@@ -546,6 +546,15 @@ class RemoteRepository:
             "set_user_active", {"target_id": target_id, "active": active}
         )
 
+    def external_services(self) -> list[dict[str, Any]]:
+        return self.client.rpc("external_services")
+
+    def save_external_service(self, code: str, values: dict[str, Any]) -> None:
+        self.client.rpc("save_external_service", {"service_code": code, **values})
+
+    def test_external_service(self, code: str) -> dict[str, Any]:
+        return self.client.rpc("test_external_service", {"service_code": code})
+
     def user_access(self, target_id: int) -> dict[str, Any]:
         return self.client.rpc("user_access", {"target_id": target_id})
 

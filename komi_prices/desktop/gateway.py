@@ -584,6 +584,17 @@ class Gateway:
 
     # ---- доступ и безопасность учётных записей (SRS 4.1, 4.2) ----------------------------
 
+    # ---- внешние API (SRS 4.4) ------------------------------------------------------------
+
+    def external_services(self) -> list[dict[str, Any]]:
+        return self.repo.external_services()
+
+    def save_external_service(self, code: str, values: dict[str, Any]) -> None:
+        self.repo.save_external_service(code, values)
+
+    def test_external_service(self, code: str) -> dict[str, Any]:
+        return self.repo.test_external_service(code)
+
     def user_access(self, target_id: int) -> dict[str, Any]:
         return self.repo.user_access(target_id)
 
