@@ -19,7 +19,7 @@ def _decode_segment(value: str) -> bytes:
     return base64.urlsafe_b64decode(value + "=" * (-len(value) % 4))
 
 
-def issue_access_token(user_id: int, secret: str, now: int | None = None) -> str:
+def issue_access_token(user_id: int, secret: str, now: int | None = None, token_version: int = 1) -> str:
     issued_at = int(time.time()) if now is None else int(now)
     header = _encode_segment(
         json.dumps({"alg": "HS256", "typ": "JWT"}, separators=(",", ":")).encode()
@@ -30,6 +30,8 @@ def issue_access_token(user_id: int, secret: str, now: int | None = None) -> str
                 "sub": int(user_id),
                 "iat": issued_at,
                 "exp": issued_at + TOKEN_LIFETIME_SECONDS,
+                # версия сеанса: завершение сеансов и сброс пароля увеличивают её в БД (SRS 4.2)
+                "ver": int(token_version),
             },
             separators=(",", ":"),
         ).encode()

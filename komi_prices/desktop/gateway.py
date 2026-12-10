@@ -282,9 +282,16 @@ class Gateway:
 
     def _fetch_districts(self) -> list[dict[str, Any]]:
         return [
-            {"id": row["district_id"], "name": _text(row["name"]), "type": _text(row["district_type"])}
+            {"id": row["district_id"], "name": _text(row["name"]), "type": _text(row["district_type"]),
+             "published": bool(row.get("is_published", True))}
             for row in self.repo.district_catalog()
         ]
+
+    def set_district_published(self, district_id: int, published: bool) -> None:
+        self.repo.set_district_published(district_id, published)
+
+    def save_district(self, values: dict[str, Any], district_id: int | None = None) -> None:
+        self.repo.save_district(self.user_id, values, district_id)
 
     def stores(self) -> list[dict[str, Any]]:
         rows = self._read("stores", self._fetch_stores)
@@ -574,6 +581,20 @@ class Gateway:
 
     def set_user_active(self, target_id: int, active: bool) -> None:
         self.repo.set_user_active(self.user_id, target_id, active)
+
+    # ---- доступ и безопасность учётных записей (SRS 4.1, 4.2) ----------------------------
+
+    def user_access(self, target_id: int) -> dict[str, Any]:
+        return self.repo.user_access(target_id)
+
+    def save_user_access(self, target_id: int, ip_rules: list[str], device_rules: list[str], full_name: str) -> None:
+        self.repo.save_user_access(target_id, ip_rules, device_rules, full_name)
+
+    def reset_user_password(self, target_id: int, password: str) -> None:
+        self.repo.reset_user_password(target_id, password)
+
+    def end_user_sessions(self, target_id: int) -> None:
+        self.repo.end_user_sessions(target_id)
 
     # ---- файлы ----------------------------------------------------------------------------
 

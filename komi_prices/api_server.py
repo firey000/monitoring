@@ -50,6 +50,7 @@ from .external_api import (
     search_combined,
 )
 from .repository import Repository
+from .user_security import UserSecurity
 
 logger = logging.getLogger("komi_prices.api")
 MAX_CSV_BYTES = 10_000_000
@@ -177,6 +178,16 @@ def _fill_missing_coordinates(values: dict[str, Any]) -> None:
         return
     if located is not None:
         values["latitude"], values["longitude"] = located
+
+
+def _client_ip(request: Request) -> str:
+    """IP клиента. За обратным прокси на этом же компьютере берём X-Forwarded-For (как в ограничении попыток входа)."""
+    host = request.client.host if request.client else "unknown"
+    if host in {"127.0.0.1", "::1"}:
+        forwarded = request.headers.get("X-Forwarded-For", "")
+        if forwarded.strip():
+            host = forwarded.split(",", 1)[0].strip()[:64]
+    return host
 
 
 def _as_id(args: dict[str, Any], name: str, optional: bool = False) -> int | None:
@@ -510,6 +521,43 @@ def _dispatch_rpc(
             user.user_id, _as_id(args, "target_id"), active
         )
 
+    if operation == "set_district_published":
+        _require_permission(repository, user, "catalog.edit")
+        published = args.get("published")
+        if not isinstance(published, bool):
+            raise HTTPException(status_code=422, detail="Поле published должно быть true или false.")
+        repository.set_district_published(user.user_id, _as_id(args, "district_id"), published)
+        return {"saved": True}
+    if operation == "user_access":
+        _require_permission(repository, user, "users.manage")
+        return UserSecurity(repository.database).access_settings(_as_id(args, "target_id"))
+    if operation == "save_user_access":
+        _require_permission(repository, user, "users.manage")
+        ip_rules = args.get("ip_rules", [])
+        device_rules = args.get("device_rules", [])
+        if not isinstance(ip_rules, list) or not isinstance(device_rules, list):
+            raise HTTPException(status_code=422, detail="Списки правил заданы неверно.")
+        full_name = args.get("full_name")
+        if full_name is not None and not isinstance(full_name, str):
+            raise HTTPException(status_code=422, detail="Имя должно быть строкой.")
+        UserSecurity(repository.database).save_access(
+            user.user_id, _as_id(args, "target_id"), ip_rules, device_rules, full_name
+        )
+        return {"saved": True}
+    if operation == "reset_user_password":
+        _require_permission(repository, user, "users.manage")
+        password = args.get("password")
+        if not isinstance(password, str):
+            raise HTTPException(status_code=422, detail="Укажите новый пароль.")
+        UserSecurity(repository.database).reset_password(
+            user.user_id, _as_id(args, "target_id"), password
+        )
+        return {"reset": True}
+    if operation == "end_user_sessions":
+        _require_permission(repository, user, "users.manage")
+        UserSecurity(repository.database).end_sessions(user.user_id, _as_id(args, "target_id"))
+        return {"ended": True}
+
     raise HTTPException(status_code=404, detail="Операция API не найдена.")
 
 
@@ -658,6 +706,12 @@ def create_app(
                 status_code=401,
                 detail="Учётная запись неактивна. Обратитесь к администратору.",
             )
+        current_version = UserSecurity(get_database(request)).session_version(user.user_id)
+        if current_version is None or payload.get("ver", 1) != current_version:
+            raise HTTPException(
+                status_code=401,
+                detail="Сеанс завершён администратором или пароль изменён. Войдите снова.",
+            )
         return user
 
     @app.middleware("http")
@@ -711,12 +765,24 @@ def create_app(
         user, error = get_auth_service(request).authenticate(
             payload.login, payload.password, payload.totp_code
         )
+        client_ip = _client_ip(request)
         if error or user is None:
-            logger.warning("Неудачный вход: логин %r, IP %s", mask_login(payload.login), request.client.host if request.client else "-")
+            logger.warning("Неудачный вход: логин %r, IP %s", mask_login(payload.login), client_ip)
             raise HTTPException(status_code=401, detail=error or "Не удалось выполнить вход.")
+        security = UserSecurity(get_database(request))
+        device_id = request.headers.get("X-Device-Id", "").strip()
+        denied = security.access_denied(user.user_id, client_ip, device_id)
+        if denied:
+            logger.warning("Вход отклонён правилами доступа: логин %r, IP %s", mask_login(user.login), client_ip)
+            raise HTTPException(status_code=403, detail=denied)
+        security.record_device(user.user_id, device_id, client_ip)
         logger.info("Вход выполнен: логин %r", mask_login(user.login))
         return {
-            "access_token": issue_access_token(user.user_id, get_secret(request)),
+            "access_token": issue_access_token(
+                user.user_id,
+                get_secret(request),
+                token_version=security.session_version(user.user_id) or 1,
+            ),
             "token_type": "bearer",
             "expires_in": 8 * 60 * 60,
             "user": _user_payload(user, get_repository(request)),

@@ -302,3 +302,181 @@ class RegisterDialog(QDialog):
             self.password.setFocus()
             return
         self.accept()
+
+
+class AccessDialog(QDialog):
+    """Ограничение входа по IP и устройствам, имя пользователя (SRS 4.1 и 4.2 REC)."""
+
+    def __init__(self, parent, settings):
+        super().__init__(parent)
+        import ipaddress
+        from PySide6.QtWidgets import QPlainTextEdit, QCheckBox as _Check, QGroupBox
+        self._ipaddress = ipaddress
+        self.setWindowTitle(f'Доступ пользователя: {settings["login"]}')
+        self.setMinimumWidth(560)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.full_name = QLineEdit(settings.get('full_name') or '')
+        self.full_name.setMaxLength(150)
+        form.addRow('Имя', self.full_name)
+        lay.addLayout(form)
+
+        ip_box = QGroupBox('Разрешённые IP-адреса и сети')
+        ip_lay = QVBoxLayout(ip_box)
+        self.ip_edit = QPlainTextEdit('\n'.join(settings.get('ip_rules') or []))
+        self.ip_edit.setPlaceholderText('Например: 192.168.1.0/24, 10.0.0.5\nКаждый адрес или сеть — с новой строки')
+        self.ip_edit.setFixedHeight(80)
+        ip_lay.addWidget(self.ip_edit)
+        self.ip_hint = QLabel('')
+        ip_lay.addWidget(self.ip_hint)
+        lay.addWidget(ip_box)
+
+        dev_box = QGroupBox('Устройства, с которых разрешён вход')
+        dev_lay = QVBoxLayout(dev_box)
+        self._device_checks = []
+        devices = settings.get('devices') or []
+        if not devices:
+            dev_lay.addWidget(QLabel('Пользователь ещё не входил ни с одного устройства.'))
+        for d in devices:
+            text = f'{d["device_id"][:12]}…  IP {d.get("last_ip") or "—"}  (последний вход {str(d.get("last_seen") or "")[:16].replace("T", " ")})'
+            check = _Check(text)
+            check.setChecked(bool(d.get('allowed')))
+            check.setProperty('device_id', d['device_id'])
+            dev_lay.addWidget(check)
+            self._device_checks.append(check)
+        lay.addWidget(dev_box)
+
+        hint = QLabel('Пустой список IP — вход с любого адреса. Если отмечено хотя бы одно устройство, '
+                      'вход возможен только с отмеченных. Изменения действуют со следующего входа.')
+        hint.setObjectName('hint')
+        hint.setWordWrap(True)
+        lay.addWidget(hint)
+        self.bb = dialog_buttons()
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+        self.ip_edit.textChanged.connect(self.validate)
+        self.full_name.textChanged.connect(self.validate)
+        self.validate()
+
+    def _ip_lines(self):
+        raw = self.ip_edit.toPlainText().replace(',', '\n')
+        return [line.strip() for line in raw.splitlines() if line.strip()]
+
+    def validate(self):
+        bad = []
+        for item in self._ip_lines():
+            try:
+                self._ipaddress.ip_network(item, strict=False)
+            except ValueError:
+                bad.append(item)
+        mark_invalid(self.ip_edit, bool(bad))
+        ok = not bad and bool(self.full_name.text().strip())
+        if bad:
+            set_hint(self.ip_hint, 'Не адрес и не сеть: ' + ', '.join(bad[:3]))
+        else:
+            set_hint(self.ip_hint, '', err=False)
+        mark_invalid(self.full_name, not self.full_name.text().strip())
+        self.bb.button(QDialogButtonBox.StandardButton.Save).setEnabled(ok)
+        return ok
+
+    def data(self):
+        return {
+            'full_name': self.full_name.text().strip(),
+            'ip_rules': self._ip_lines(),
+            'device_rules': [c.property('device_id') for c in self._device_checks if c.isChecked()],
+        }
+
+
+class PasswordDialog(QDialog):
+    """Сброс пароля администратором: новый пароль и повтор (SRS 4.2 REC)."""
+
+    def __init__(self, parent, login):
+        super().__init__(parent)
+        self.setWindowTitle(f'Сброс пароля: {login}')
+        self.setMinimumWidth(420)
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.password = QLineEdit()
+        self.password.setEchoMode(QLineEdit.EchoMode.Password)
+        self.repeat = QLineEdit()
+        self.repeat.setEchoMode(QLineEdit.EchoMode.Password)
+        form.addRow('Новый пароль', self.password)
+        form.addRow('Повторите пароль', self.repeat)
+        lay.addLayout(form)
+        self.hint = QLabel('')
+        lay.addWidget(self.hint)
+        note = QLabel('После сброса все действующие сеансы пользователя завершатся. Передайте пароль пользователю лично.')
+        note.setObjectName('hint')
+        note.setWordWrap(True)
+        lay.addWidget(note)
+        self.bb = dialog_buttons('Сбросить пароль')
+        self.bb.accepted.connect(self.accept)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+        self.password.textChanged.connect(self.validate)
+        self.repeat.textChanged.connect(self.validate)
+        self.validate()
+
+    def validate(self):
+        p, r = self.password.text(), self.repeat.text()
+        if p and len(p) < 8:
+            text = 'Пароль должен содержать не менее 8 символов.'
+        elif r and p != r:
+            text = 'Пароли не совпадают.'
+        else:
+            text = ''
+        mark_invalid(self.password, bool(p) and len(p) < 8)
+        mark_invalid(self.repeat, bool(r) and p != r)
+        set_hint(self.hint, text)
+        ok = len(p) >= 8 and p == r
+        self.bb.button(QDialogButtonBox.StandardButton.Save).setEnabled(ok)
+        return ok
+
+    def data(self):
+        return self.password.text()
+
+
+class DistrictDialog(QDialog):
+    """Создание и изменение района (SRS 4.3 REC: CRUD из интерфейса)."""
+
+    def __init__(self, parent, district=None):
+        super().__init__(parent)
+        self.setWindowTitle('Изменение района' if district else 'Новый район')
+        self.setMinimumWidth(420)
+        d = district or {'name': '', 'type': ''}
+        lay = QVBoxLayout(self)
+        form = QFormLayout()
+        self.name = QLineEdit(d.get('name') or '')
+        self.name.setMaxLength(120)
+        self.type = QLineEdit(d.get('type') or '')
+        self.type.setMaxLength(50)
+        self.type.setPlaceholderText('например: городской округ, муниципальный район')
+        self.name_h = QLabel()
+        self.name_h.setObjectName('hint')
+        form.addRow('Название *', self.name)
+        form.addRow('', self.name_h)
+        form.addRow('Тип *', self.type)
+        lay.addLayout(form)
+        self.bb = dialog_buttons()
+        self.bb.accepted.connect(self.try_accept)
+        self.bb.rejected.connect(self.reject)
+        lay.addWidget(self.bb)
+        self.name.textChanged.connect(self.validate)
+        self.type.textChanged.connect(self.validate)
+        self.validate()
+
+    def validate(self):
+        ok_name = 2 <= len(self.name.text().strip()) <= 120
+        ok_type = bool(self.type.text().strip())
+        mark_invalid(self.name, not ok_name)
+        mark_invalid(self.type, not ok_type)
+        set_hint(self.name_h, 'Ок' if ok_name else 'Название: от 2 до 120 символов', err=not ok_name)
+        return ok_name and ok_type
+
+    def data(self):
+        return {'name': self.name.text().strip(), 'district_type': self.type.text().strip()}
+
+    def try_accept(self):
+        if self.validate():
+            self.accept()

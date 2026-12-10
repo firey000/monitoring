@@ -138,6 +138,7 @@ def _price_conditions(
     district_id: int | None = None,
     date_from: date | None = None,
     date_to: date | None = None,
+    published_only: bool = False,
 ) -> tuple[list[str], list[Any]]:
     """Условия фильтра наблюдений цен; общие для списка, выгрузки и предпросмотра."""
     conditions: list[str] = []
@@ -152,6 +153,9 @@ def _price_conditions(
     if district_id:
         conditions.append("store.district_id = %s")
         parameters.append(district_id)
+    if published_only:
+        # Снятые с публикации районы (SRS 4.3) не попадают в выгрузки.
+        conditions.append("district.is_published")
     if date_from:
         conditions.append("period.date_to >= %s")
         parameters.append(date_from)
@@ -658,10 +662,27 @@ class Repository:
         with self.database.transaction() as connection:
             return connection.execute(
                 """
-                SELECT district_id, name, district_type, code
+                SELECT district_id, name, district_type, code, is_published
                 FROM district ORDER BY name
                 """
             ).fetchall()
+
+    def set_district_published(self, actor_id: int, district_id: int, published: bool) -> None:
+        """Публикация района (SRS 4.3): снятый с публикации район не попадает в выгрузки цен."""
+        with self.database.transaction() as connection:
+            row = connection.execute(
+                "UPDATE district SET is_published = %s WHERE district_id = %s RETURNING name",
+                (published, district_id),
+            ).fetchone()
+            if row is None:
+                raise ValueError("Район не найден.")
+            connection.execute(
+                """
+                INSERT INTO audit_log (user_id, entity_name, entity_id, action_type, new_data)
+                VALUES (%s, 'district', %s, 'update', %s)
+                """,
+                (actor_id, district_id, Jsonb({"is_published": published, "name": row["name"]})),
+            )
 
     def save_district(
         self, user_id: int, values: dict[str, Any], district_id: int | None = None
@@ -674,7 +695,7 @@ class Repository:
                     VALUES (%s, %s, %s)
                     RETURNING district_id
                     """,
-                    (values["name"], values["district_type"], values["code"] or None),
+                    (values["name"], values["district_type"], values.get("code") or None),
                 ).fetchone()
                 new_id = row["district_id"]
                 _write_audit(
@@ -699,7 +720,8 @@ class Repository:
                 (
                     values["name"],
                     values["district_type"],
-                    values["code"] or None,
+                    # код района меняется только если он передан; иначе сохраняем прежний
+                    (values["code"] or None) if "code" in values else old["code"],
                     district_id,
                 ),
             )
@@ -974,8 +996,11 @@ class Repository:
         date_from: date | None = None,
         date_to: date | None = None,
         limit: int = 500,
+        published_only: bool = False,
     ) -> list[dict[str, Any]]:
-        conditions, parameters = _price_conditions(search, product_id, district_id, date_from, date_to)
+        conditions, parameters = _price_conditions(
+            search, product_id, district_id, date_from, date_to, published_only
+        )
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         parameters.append(limit)
         query = f"""
@@ -1000,6 +1025,7 @@ class Repository:
 
         Строки читаются пакетами по price_id; progress(done, total) вызывается после каждого пакета.
         """
+        filters = {**filters, "published_only": True}  # выгрузка — только опубликованные районы
         conditions, parameters = _price_conditions(**filters)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         with self.database.transaction(isolation="repeatable read") as connection:
@@ -1791,13 +1817,13 @@ class Repository:
         """Выгрузка наблюдений в CSV, JSON или XLSX с выбранными колонками (пункт 1.6 SRS)."""
         from .export_formats import write_export
 
-        rows = self.list_prices(**filters)
+        rows = self.list_prices(**filters, published_only=True)
         return write_export(file_path, fmt, columns, rows, delimiter=delimiter)
 
     def export_prices(self, file_path: str | Path, **filters: Any) -> int:
         import csv
 
-        rows = self.list_prices(**filters)
+        rows = self.list_prices(**filters, published_only=True)
         columns = (
             "price_id",
             "product_id",

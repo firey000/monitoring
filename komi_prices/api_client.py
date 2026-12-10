@@ -9,6 +9,31 @@ from typing import Any
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
+import os
+import re
+import uuid
+
+_DEVICE_ID_RE = re.compile(r"^[A-Za-z0-9_-]{8,64}$")
+
+
+def device_id() -> str:
+    """Постоянный идентификатор этого компьютера для правил доступа (SRS 4.1). Хранится в ~/.komi_prices/device_id."""
+    env_value = os.environ.get("KOMI_DEVICE_ID", "").strip()
+    if _DEVICE_ID_RE.match(env_value):
+        return env_value
+    path = Path.home() / ".komi_prices" / "device_id"
+    try:
+        value = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        value = ""
+    if not _DEVICE_ID_RE.match(value):
+        value = uuid.uuid4().hex
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(value + "\n", encoding="utf-8")
+        except OSError:
+            pass
+    return value
 
 from .config import api_base_url
 from .models import StoreSearchResult, User
@@ -58,6 +83,7 @@ class ApiClient:
         request_headers = {
             "Accept": "application/json",
             "User-Agent": "KomiPriceMonitor/1.0",
+            "X-Device-Id": device_id(),
         }
         if headers:
             request_headers.update(headers)
@@ -386,6 +412,9 @@ class RemoteRepository:
     def districts(self):
         return self.client.rpc("districts")
 
+    def set_district_published(self, district_id: int, published: bool) -> None:
+        self.client.rpc("set_district_published", {"district_id": district_id, "published": published})
+
     def stores(self):
         return self.client.rpc("stores")
 
@@ -516,6 +545,21 @@ class RemoteRepository:
         return self.client.rpc(
             "set_user_active", {"target_id": target_id, "active": active}
         )
+
+    def user_access(self, target_id: int) -> dict[str, Any]:
+        return self.client.rpc("user_access", {"target_id": target_id})
+
+    def save_user_access(self, target_id: int, ip_rules: list[str], device_rules: list[str], full_name: str) -> None:
+        self.client.rpc("save_user_access", {
+            "target_id": target_id, "ip_rules": ip_rules,
+            "device_rules": device_rules, "full_name": full_name,
+        })
+
+    def reset_user_password(self, target_id: int, password: str) -> None:
+        self.client.rpc("reset_user_password", {"target_id": target_id, "password": password})
+
+    def end_user_sessions(self, target_id: int) -> None:
+        self.client.rpc("end_user_sessions", {"target_id": target_id})
 
     def import_prices(self, user_id: int, import_source_id: int, file_path: str | Path):
         payload = self.client.upload_csv(import_source_id, file_path)

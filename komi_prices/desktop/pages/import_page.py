@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
                                QLabel, QPushButton, QVBoxLayout, QWidget)
 
 from ...api_client import ApiClientError
+from ..background import run_with_progress
 from ..dialogs import ConfirmDialog
 from .base import BasePage, badge, fill_table
 
@@ -306,23 +307,28 @@ class ImportPage(BasePage):
             return
         mapping = self.current_mapping()
         delimiter = self.info['delimiter']
-        try:
-            self.preview = self.win.gw.import_preview(self.win.import_file, mapping, delimiter)
-        except ApiClientError as error:
+        gw, path = self.win.gw, self.win.import_file
+
+        def done(preview):
+            self.preview = preview
+            self.preview_state = {
+                'mapping': {k: v for k, v in mapping.items() if v},
+                'delimiter': delimiter,
+                'strict': self.strictBox.isChecked(),
+            }
+            p = self.preview
+            self.win.toast(
+                f"Проверено: строк {p['total_rows']}, корректных {p['valid_rows']}, ошибок {p['error_count']}",
+                'ok' if p['error_count'] == 0 else 'info')
+            self.refresh()
+
+        def failed(error):
             self.preview = None
             self.win.report_error(error)
             self.refresh()
-            return
-        self.preview_state = {
-            'mapping': {k: v for k, v in mapping.items() if v},
-            'delimiter': delimiter,
-            'strict': self.strictBox.isChecked(),
-        }
-        p = self.preview
-        self.win.toast(
-            f"Проверено: строк {p['total_rows']}, корректных {p['valid_rows']}, ошибок {p['error_count']}",
-            'ok' if p['error_count'] == 0 else 'info')
-        self.refresh()
+
+        run_with_progress(self.win, 'Проверка файла на сервере…',
+                          lambda: gw.import_preview(path, mapping, delimiter), done, failed)
 
     def _fill_preview(self):
         p = self.preview
@@ -359,23 +365,26 @@ class ImportPage(BasePage):
 
         def do():
             state = self.preview_state
-            try:
-                self.result = self.win.gw.import_apply(self.win.import_file, state['mapping'],
-                                                       state['delimiter'], self.win.gw.manual_source_id(),
-                                                       state['strict'])
-            except ApiClientError as error:
-                self.win.report_error(error)
-                return
-            self.win.import_step = 3
-            r = self.result
-            if r.get('rolled_back'):
-                self.win.toast('Импорт отменён: есть ошибки, ничего не записано', 'err')
-            else:
-                self.win.toast(f"Импорт завершён: {r['loaded']} строк загружено, {len(r['errors'])} ошибок",
-                               'ok' if not r['errors'] else 'info')
-            self.win.reload()
-            self.refresh()
+            gw, path = self.win.gw, self.win.import_file
+            source_id = gw.manual_source_id()  # в потоке интерфейса: может читать локальную базу
+            run_with_progress(
+                self.win, 'Импорт выполняется на сервере. Не закрывайте программу…',
+                lambda: gw.import_apply(path, state['mapping'], state['delimiter'], source_id,
+                                        state['strict']),
+                self._after_import, self.win.report_error)
         return self.open_dialog(dlg, do)
+
+    def _after_import(self, result):
+        self.result = result
+        self.win.import_step = 3
+        r = self.result
+        if r.get('rolled_back'):
+            self.win.toast('Импорт отменён: есть ошибки, ничего не записано', 'err')
+        else:
+            self.win.toast(f"Импорт завершён: {r['loaded']} строк загружено, {len(r['errors'])} ошибок",
+                           'ok' if not r['errors'] else 'info')
+        self.win.reload()
+        self.refresh()
 
     # ---- шаг 3: итог и отчёт -----------------------------------------------------------------
 
