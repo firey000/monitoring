@@ -47,7 +47,7 @@ from .external_api import (
     StoreSearchError,
     search_combined,
 )
-from .repository import Repository
+from .repository import PRODUCT_UNITS, Repository
 from .service_settings import ServiceConfig, load_all, probe, public_view, save as save_service
 from .user_security import UserSecurity
 
@@ -314,6 +314,8 @@ def _dispatch_rpc(
         for field in ("name", "category", "unit"):
             if not isinstance(values.get(field), str) or not values[field].strip():
                 raise HTTPException(status_code=422, detail=f"Укажите поле {field}.")
+        if values["unit"] not in PRODUCT_UNITS:
+            raise HTTPException(status_code=422, detail="Единица измерения: «шт.», «кг», «л» или «упак.».")
         product_id = _as_id(args, "product_id", optional=True)
         return repository.save_product(user.user_id, values, product_id)
     if operation == "set_product_active":

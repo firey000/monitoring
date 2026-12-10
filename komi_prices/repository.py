@@ -165,6 +165,54 @@ def _price_conditions(
     return conditions, parameters
 
 
+# Допустимые единицы товара (то же ограничение CHECK в sql/001). Проверяется до записи, чтобы сообщение было понятным.
+PRODUCT_UNITS = ("шт.", "кг", "л", "упак.")
+
+
+class DuplicateRecordError(ValueError):
+    """Такая запись уже есть. Проверка выполняется до записи, чтобы сообщение было понятным (SRS 3.3 REC)."""
+
+
+def _check_product_duplicate(connection, values: dict[str, Any], product_id: int | None) -> None:
+    row = connection.execute(
+        "SELECT product_id FROM product WHERE name = %s AND unit = %s AND product_id <> %s LIMIT 1",
+        (values["name"], values["unit"], product_id or 0),
+    ).fetchone()
+    if row is not None:
+        raise DuplicateRecordError("Товар с таким названием и единицей измерения уже есть. Измените название или единицу.")
+
+
+def _check_store_duplicate(connection, values: dict[str, Any], store_id: int | None) -> None:
+    # Как при импорте: район, название и адрес без учёта регистра
+    row = connection.execute(
+        """
+        SELECT store_id FROM store
+        WHERE district_id = %s AND lower(name) = lower(%s) AND lower(address) = lower(%s) AND store_id <> %s
+        LIMIT 1
+        """,
+        (values["district_id"], values["name"].strip(), values["address"].strip(), store_id or 0),
+    ).fetchone()
+    if row is not None:
+        raise DuplicateRecordError("Магазин с таким названием и адресом в этом районе уже есть.")
+
+
+def _check_price_duplicate(connection, values: dict[str, Any], price_id: int | None) -> None:
+    row = connection.execute(
+        """
+        SELECT price_id FROM price_observation
+        WHERE product_id = %s AND store_id = %s AND period_id = %s AND source_id = %s AND observed_at = %s
+          AND price_id <> %s
+        LIMIT 1
+        """,
+        (values["product_id"], values["store_id"], values["period_id"], values["source_id"],
+         values["observed_at"], price_id or 0),
+    ).fetchone()
+    if row is not None:
+        raise DuplicateRecordError(
+            "Такое ценовое наблюдение уже есть: тот же товар, магазин, источник и дата/время."
+        )
+
+
 class Repository:
     def __init__(self, database: Database):
         self.database = database
@@ -420,6 +468,7 @@ class Repository:
         self, user_id: int, values: dict[str, Any], product_id: int | None = None
     ) -> int:
         with self.database.transaction() as connection:
+            _check_product_duplicate(connection, values, product_id)
             if product_id is None:
                 row = connection.execute(
                     """
@@ -431,7 +480,7 @@ class Repository:
                         values["name"],
                         values["category"],
                         values["unit"],
-                        values["rosstat_code"] or None,
+                        values.get("rosstat_code") or None,
                     ),
                 ).fetchone()
                 new_id = row["product_id"]
@@ -459,7 +508,7 @@ class Repository:
                     values["name"],
                     values["category"],
                     values["unit"],
-                    values["rosstat_code"] or None,
+                    values.get("rosstat_code") or None,
                     product_id,
                 ),
             )
@@ -533,6 +582,7 @@ class Repository:
         self, user_id: int, values: dict[str, Any], store_id: int | None = None
     ) -> int:
         with self.database.transaction() as connection:
+            _check_store_duplicate(connection, values, store_id)
             if store_id is None:
                 row = connection.execute(
                     """
@@ -547,9 +597,9 @@ class Repository:
                         values["source_id"],
                         values["name"],
                         values["address"],
-                        values["latitude"],
-                        values["longitude"],
-                        values["external_id"] or None,
+                        values.get("latitude"),
+                        values.get("longitude"),
+                        values.get("external_id") or None,
                     ),
                 ).fetchone()
                 new_id = row["store_id"]
@@ -580,9 +630,9 @@ class Repository:
                     values["source_id"],
                     values["name"],
                     values["address"],
-                    values["latitude"],
-                    values["longitude"],
-                    values["external_id"] or None,
+                    values.get("latitude"),
+                    values.get("longitude"),
+                    values.get("external_id") or None,
                     store_id,
                 ),
             )
@@ -1165,6 +1215,7 @@ class Repository:
         price_id: int | None = None,
     ) -> int:
         with self.database.transaction() as connection:
+            _check_price_duplicate(connection, values, price_id)
             if price_id is None:
                 row = connection.execute(
                     """
