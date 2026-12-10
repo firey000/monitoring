@@ -28,6 +28,7 @@ from .pages.admin_page import AdminPage
 from .pages.audit_page import AuditPage
 from .pages.cache_page import CachePage
 from .pages.roles_page import RolesPage
+from .sync_dialogs import NotificationsDialog, OfflineDialog
 from .hotkeys_dialog import HotkeysDialog
 from .pages.logs_page import LogsPage
 from .pages.compare_page import ComparePage
@@ -157,6 +158,11 @@ class MainWindow(QMainWindow):
         title = QLabel('Мониторинг цен Коми')
         title.setObjectName('title')
         self.top_user = QLabel()
+        self.sync_btn = QPushButton('Связь: онлайн')
+        self.sync_btn.setToolTip('Офлайн-режим: очередь изменений и синхронизация')
+        self.sync_btn.clicked.connect(lambda *_: self.open_offline_dialog())
+        notes_btn = QPushButton('Уведомления')
+        notes_btn.clicked.connect(lambda *_: self.open_notifications())
         keys_btn = QPushButton('Клавиши')
         keys_btn.clicked.connect(lambda *_: self.open_hotkey_settings())
         twofa = QPushButton('2FA')
@@ -167,6 +173,8 @@ class MainWindow(QMainWindow):
         tl.addWidget(title)
         tl.addStretch()
         tl.addWidget(self.top_user)
+        tl.addWidget(self.sync_btn)
+        tl.addWidget(notes_btn)
         tl.addWidget(keys_btn)
         tl.addWidget(twofa)
         tl.addWidget(logout)
@@ -190,6 +198,9 @@ class MainWindow(QMainWindow):
         self.toast_timer = QTimer(self)
         self.toast_timer.setSingleShot(True)
         self.toast_timer.timeout.connect(self.toast_lbl.hide)
+        self.sync_timer = QTimer(self)
+        self.sync_timer.timeout.connect(lambda: self.background_sync())
+        self.sync_timer.start(20000)
 
         self.setup_hotkeys()
 
@@ -220,6 +231,7 @@ class MainWindow(QMainWindow):
         self.sidebar.show()
         self.top_user.setText(f'{self.user} · {ROLE_NAMES[self.role]}')
         self.reload()
+        self._update_sync_label()
         self.toast(f'Вход выполнен: {self.user}', 'ok')
         self.go('dashboard', replace=True)
 
@@ -283,8 +295,11 @@ class MainWindow(QMainWindow):
         except (ApiClientError, StoreSearchError) as error:
             self.report_error(error, retry=fn)
             return False
-        if ok:
+        if getattr(self.gw, 'last_queued', False):
+            self.toast('Сохранено в очередь: отправится при появлении связи с сервером.', 'sync')
+        elif ok:
             self.toast(ok, 'ok')
+        self._update_sync_label()
         self.reload()
         return True
 
@@ -351,9 +366,18 @@ class MainWindow(QMainWindow):
         if isinstance(error, ApiClientError) and error.status_code == 422:
             self.toast(str(error), 'err')
             return
+        self.notify('err', str(error))
         show_error(self, error, retry)
 
+    def notify(self, kind, msg):
+        """Журнал уведомлений (пункт 1.11 SRS): запись сохраняется всегда."""
+        if getattr(self, 'gw', None) is not None:
+            self.gw.offline.notify(kind, str(msg))
+
     def toast(self, msg, kind='info'):
+        self.notify(kind, msg)
+        if not self._settings().value(f'notify/toast_{kind}', True, type=bool):
+            return
         self.toast_lbl.setText(msg)
         self.toast_lbl.setProperty('kind', kind)
         self.toast_lbl.style().unpolish(self.toast_lbl)
@@ -445,10 +469,58 @@ class MainWindow(QMainWindow):
         self.apply_hotkeys()
         self.toast('Горячие клавиши сохранены', 'ok')
 
+    # ---- офлайн-режим и синхронизация (пункт 1.9 SRS) -----------------------------------
+
+    def background_sync(self, force: bool = False):
+        """Отправляет очередь, если она не пуста или связи нет (раз в 20 с). force — отправить сейчас."""
+        if not self.user or getattr(self, 'gw', None) is None:
+            return
+        if force or self.gw.offline.active() or not self.gw.online:
+            self.after_sync(self.gw.sync())
+        else:
+            self._update_sync_label()
+
+    def after_sync(self, result):
+        if not result.get('offline') and (result['sent'] or result['conflicts'] or result['errors']):
+            text = (f"Синхронизация: отправлено {result['sent']}, конфликтов {result['conflicts']}, "
+                    f"ошибок {result['errors']}.")
+            self.toast(text, 'err' if result['errors'] else 'sync')
+            if result['sent']:
+                self.reload()
+        self._update_sync_label()
+
+    def _update_sync_label(self):
+        if getattr(self, 'gw', None) is None:
+            return
+        counts = self.gw.offline.counts()
+        if counts['conflict']:
+            text = f"Конфликты: {counts['conflict']}"
+        elif not self.gw.online:
+            text = f"Офлайн, в очереди: {counts['pending'] + counts['error']}"
+        elif counts['pending'] or counts['error']:
+            text = f"В очереди: {counts['pending'] + counts['error']}"
+        else:
+            text = 'Связь: онлайн'
+        self.sync_btn.setText(text)
+
+    def open_offline_dialog(self):
+        if not self.user or getattr(self, 'gw', None) is None:
+            return
+        dlg = OfflineDialog(self, self.gw)
+        dlg.exec()
+        self._update_sync_label()
+
+    def open_notifications(self):
+        if not self.user or getattr(self, 'gw', None) is None:
+            return
+        dlg = NotificationsDialog(self, self.gw.offline, self._settings())
+        dlg.exec()
+
     def hotkey_sync(self):
         """Ctrl+R: перечитать данные открытой страницы с сервера."""
         if not self.user or self.screen == 'login':
             return
+        self.background_sync(force=True)
         page = self.pages.get(self.screen)
         if page is not None:
             page.refresh()
