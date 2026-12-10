@@ -8,6 +8,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 
 from .paths import project_root
+from .secret_box import decrypt_value
 
 APP_DIR = project_root()
 
@@ -18,7 +19,7 @@ class ConfigurationError(RuntimeError):
 
 def database_url() -> str:
     load_dotenv(APP_DIR / ".env")
-    value = os.getenv("DATABASE_URL", "").strip()
+    value = decrypt_value(os.getenv("DATABASE_URL", "").strip())
     if not value:
         raise ConfigurationError(
             "Не задан DATABASE_URL. Создайте файл .env рядом с requirements.txt "
@@ -86,7 +87,7 @@ def api_base_url() -> str:
 
 def api_token_secret() -> str:
     load_dotenv(APP_DIR / ".env")
-    value = os.getenv("API_TOKEN_SECRET", "").strip()
+    value = decrypt_value(os.getenv("API_TOKEN_SECRET", "").strip())
     if len(value) < 32:
         raise ConfigurationError(
             "Для API задайте API_TOKEN_SECRET длиной не менее 32 символов "
@@ -129,13 +130,13 @@ def api_port() -> int:
 def geoapify_api_key() -> str:
     """Ключ Geoapify Places API (поиск объектов по категориям). Пусто — сервис отключён."""
     load_dotenv(APP_DIR / ".env")
-    return os.getenv("GEOAPIFY_API_KEY", "").strip()
+    return decrypt_value(os.getenv("GEOAPIFY_API_KEY", "").strip())
 
 
 def dadata_api_key() -> str:
     """Ключ DaData (подсказки адресов). Пусто — сервис отключён. Хранится только на сервере API."""
     load_dotenv(APP_DIR / ".env")
-    return os.getenv("DADATA_API_KEY", "").strip()
+    return decrypt_value(os.getenv("DADATA_API_KEY", "").strip())
 
 
 def api_log_dir() -> Path:

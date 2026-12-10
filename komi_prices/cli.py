@@ -271,6 +271,9 @@ def main() -> None:
     csv_products.add_argument("path", help="путь к CSV-файлу")
     reset = commands.add_parser("reset-password", help="сменить пароль")
     reset.add_argument("login", help="логин существующего пользователя")
+    enc = commands.add_parser("encrypt-env", help="зашифровать секреты в .env (SRS 5.1): DATABASE_URL, API_TOKEN_SECRET, ключи API")
+    enc.add_argument("--env", default=None, help="путь к .env (по умолчанию корневой .env проекта)")
+    enc.add_argument("--create-key", action="store_true", help="создать мастер-ключ, если его ещё нет")
     commands.add_parser("migrate-status", help="показать версии схемы и применённость миграций")
     commands.add_parser("migrate", help="применить недостающие миграции (sql/)")
     down = commands.add_parser("migrate-down", help="откатить миграции новее указанной версии (sql/down/)")
@@ -296,6 +299,16 @@ def main() -> None:
         import_stores_csv(args.login, args.path)
     elif args.command == "import-geo-stores":
         import_geo_stores(args.login)
+    elif args.command == "encrypt-env":
+        from pathlib import Path
+        from .paths import project_root
+        from .secret_box import SecretError, encrypt_env_file, key_path
+        target = Path(args.env) if args.env else project_root() / ".env"
+        try:
+            changed = encrypt_env_file(target, create_key=args.create_key)
+        except (SecretError, OSError) as error:
+            raise SystemExit(str(error)) from None
+        print(f"Зашифровано: {', '.join(changed) or 'нечего менять'}. Ключ: {key_path()}")
     elif args.command in ("migrate-status", "migrate", "migrate-down"):
         run_migrations(args.command, getattr(args, "version", None))
     elif args.command in ("backup-full", "backup-diff", "backup-verify"):
