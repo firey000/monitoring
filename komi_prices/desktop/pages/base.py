@@ -47,6 +47,7 @@ class BasePage(QWidget):
         if self.export_selected:
             self._add_export_selected_button()
         self.setup()
+        fit_buttons(self)
 
     def _add_export_selected_button(self):
         table = self.ui.findChild(QTableWidget, 'table')
@@ -85,22 +86,33 @@ class BasePage(QWidget):
 STORE_ROLE = Qt.ItemDataRole.UserRole + 1
 
 
+def fit_buttons(root):
+    """Кнопки не сжимаются меньше своего текста: минимальная ширина = ширина по содержимому."""
+    for b in root.findChildren(QPushButton):
+        b.setMinimumWidth(b.sizeHint().width())
+
+
 def fill_table(table, rows, keys=None, row_height=34):
     """Заполняет QTableWidget. Ячейка — текст или готовый виджет. keys — id строк (в UserRole первой колонки)."""
     table.setUpdatesEnabled(False)
     table.setRowCount(0)
+    widget_cols = set()
     for i, row in enumerate(rows):
         r = table.rowCount()
         table.insertRow(r)
         for c, v in enumerate(row):
             if isinstance(v, QWidget):
                 table.setCellWidget(r, c, v)
+                widget_cols.add(c)
             else:
                 item = QTableWidgetItem('' if v is None else str(v))
                 if c == 0 and keys is not None:
                     item.setData(Qt.ItemDataRole.UserRole, keys[i])
                 table.setItem(r, c, item)
         table.setRowHeight(r, row_height)
+    for c in widget_cols:
+        # колонка с кнопками подгоняется под их ширину, текст кнопок не обрезается
+        table.horizontalHeader().setSectionResizeMode(c, QHeaderView.ResizeMode.ResizeToContents)
     table.setUpdatesEnabled(True)
 
 
@@ -163,6 +175,8 @@ def actions(*buttons):
     for b in buttons:
         lay.addWidget(b)
     lay.addStretch(1)
+    fit_buttons(box)
+    box.setMinimumWidth(box.sizeHint().width())
     return box
 
 

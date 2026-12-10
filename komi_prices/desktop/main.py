@@ -182,6 +182,8 @@ class MainWindow(QMainWindow):
         twofa.clicked.connect(lambda *_: self.open_totp())
         logout = QPushButton('Выйти')
         logout.clicked.connect(lambda *_: self.logout())
+        self._top_title = title  # на узком окне скрывается, заголовок окна остаётся
+        self.top_user.setMinimumWidth(self.top_user.sizeHint().width())
         tl.addWidget(title)
         tl.addStretch()
         tl.addWidget(self.top_user)
@@ -236,6 +238,7 @@ class MainWindow(QMainWindow):
     def sign_in(self, gw: Gateway):
         self.gw = gw
         self.user = gw.login
+        self.apply_hotkeys()  # клавиши этого логина
         self.role = gw.role
         self.history = []
         self.forward_stack = []
@@ -461,6 +464,8 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, e):
         super().resizeEvent(e)
+        if hasattr(self, '_top_title'):
+            self._top_title.setVisible(self.width() >= 1180)  # на узком окне заголовок скрыт
         if self.toast_lbl.isVisible():
             self._place_toast()
 
@@ -506,11 +511,15 @@ class MainWindow(QMainWindow):
     def _settings() -> QSettings:
         return QSettings('KomiPriceMonitor', 'MonitoringDesktop')
 
+    def _hotkey_prefix(self) -> str:
+        # горячие клавиши личные для каждого логина на этом компьютере
+        return f'hotkeys/{self.user or "_"}/'
+
     def hotkey_bindings(self) -> dict[str, str]:
         settings = self._settings()
         result = {}
         for key, _label, default in HOTKEY_ACTIONS:
-            value = settings.value(f'hotkeys/{key}', None)
+            value = settings.value(self._hotkey_prefix() + key, None)
             result[key] = default if value is None else str(value)
         return result
 
@@ -530,7 +539,7 @@ class MainWindow(QMainWindow):
     def save_hotkeys(self, values):
         settings = self._settings()
         for key, sequence in values.items():
-            settings.setValue(f'hotkeys/{key}', sequence)
+            settings.setValue(self._hotkey_prefix() + key, sequence)
         self.apply_hotkeys()
         self.toast('Горячие клавиши сохранены', 'ok')
 

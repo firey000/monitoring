@@ -69,4 +69,5 @@ class LogsPage(BasePage):
         if not shown:
             note = ('Записей нет. Сервер пишет запуск, входы и ошибки в файл api.log в папке logs '
                     'проекта на сервере. Если файла нет, проверьте, что API запущен этой версией кода.')
+        self.w('noteLabel').setWordWrap(True)  # длинная подпись переносится
         self.w('noteLabel').setText(note)
