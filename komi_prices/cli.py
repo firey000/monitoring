@@ -274,6 +274,8 @@ def main() -> None:
     enc = commands.add_parser("encrypt-env", help="зашифровать секреты в .env (SRS 5.1): DATABASE_URL, API_TOKEN_SECRET, ключи API")
     enc.add_argument("--env", default=None, help="путь к .env (по умолчанию корневой .env проекта)")
     enc.add_argument("--create-key", action="store_true", help="создать мастер-ключ, если его ещё нет")
+    commands.add_parser("encrypt-totp", help="зашифровать открытые секреты 2FA в базе (SRS 5.2)")
+    commands.add_parser("decrypt-totp", help="расшифровать секреты 2FA (только перед откатом миграции 017)")
     commands.add_parser("migrate-status", help="показать версии схемы и применённость миграций")
     commands.add_parser("migrate", help="применить недостающие миграции (sql/)")
     down = commands.add_parser("migrate-down", help="откатить миграции новее указанной версии (sql/down/)")
@@ -309,6 +311,30 @@ def main() -> None:
         except (SecretError, OSError) as error:
             raise SystemExit(str(error)) from None
         print(f"Зашифровано: {', '.join(changed) or 'нечего менять'}. Ключ: {key_path()}")
+    elif args.command in ("encrypt-totp", "decrypt-totp"):
+        from .secret_box import SecretError, decrypt_value, encrypt_value, is_encrypted
+
+        database = Database(database_url())
+        changed = 0
+        try:
+            with database.transaction() as connection:
+                rows = connection.execute(
+                    "SELECT user_id, totp_secret FROM user_account WHERE totp_secret IS NOT NULL FOR UPDATE"
+                ).fetchall()
+                for row in rows:
+                    value = row["totp_secret"]
+                    if args.command == "encrypt-totp" and not is_encrypted(value):
+                        new_value = encrypt_value(value)
+                    elif args.command == "decrypt-totp" and is_encrypted(value):
+                        new_value = decrypt_value(value)
+                    else:
+                        continue
+                    connection.execute("UPDATE user_account SET totp_secret = %s WHERE user_id = %s",
+                                       (new_value, row["user_id"]))
+                    changed += 1
+        except SecretError as error:
+            raise SystemExit(str(error)) from None
+        print(f"Секреты 2FA обработаны: изменено {changed} из {len(rows)}.")
     elif args.command in ("migrate-status", "migrate", "migrate-down"):
         run_migrations(args.command, getattr(args, "version", None))
     elif args.command in ("backup-full", "backup-diff", "backup-verify"):

@@ -60,6 +60,18 @@ def encrypt_value(plain: str, create_key: bool = False) -> str:
     return PREFIX + Fernet(_load_key(create=create_key)).encrypt(plain.encode("utf-8")).decode("ascii")
 
 
+def encrypt_bytes(data: bytes) -> bytes:
+    """Шифрует файл копии целиком (SRS 5.2 REC). Ключ тот же, что у секретов .env."""
+    return Fernet(_load_key()).encrypt(data)
+
+
+def decrypt_bytes(token: bytes) -> bytes:
+    try:
+        return Fernet(_load_key()).decrypt(token)
+    except InvalidToken:
+        raise SecretError("Не удалось расшифровать копию: ключ не подходит к этому файлу.") from None
+
+
 def decrypt_value(value: str) -> str:
     """Возвращает открытое значение. Строки без префикса считаются открытыми (совместимость)."""
     if not is_encrypted(value):

@@ -78,6 +78,16 @@ def _stamp() -> str:
     return datetime.now().strftime("%Y%m%d_%H%M%S")
 
 
+def _seal_file(path: Path) -> Path:
+    """Шифрует готовую копию и удаляет открытую версию (SRS 5.2 REC). Возвращает путь к .enc."""
+    from .secret_box import encrypt_bytes
+
+    sealed = path.with_name(path.name + ".enc")
+    sealed.write_bytes(encrypt_bytes(path.read_bytes()))
+    path.unlink()
+    return sealed
+
+
 def full_backup(dsn: str, directory: Path | None = None) -> dict[str, Any]:
     """Полная копия: pg_dump -Fc по общему снимку. Возвращает манифест (он же сохраняется рядом .json)."""
     directory = Path(directory or default_directory())
@@ -96,6 +106,7 @@ def full_backup(dsn: str, directory: Path | None = None) -> dict[str, Any]:
             result = subprocess.run(command, env=env, capture_output=True, text=True, timeout=1800)
             if result.returncode != 0:
                 raise RuntimeError("pg_dump завершился с ошибкой: " + result.stderr.strip()[-400:])
+    dump_path = _seal_file(dump_path)
     manifest = {
         "type": "full",
         "file": dump_path.name,
@@ -134,6 +145,7 @@ def differential_backup(dsn: str, base_manifest: dict[str, Any], directory: Path
                     lines.append(";".join("" if v is None else str(v).replace(";", ",") for v in row))
                 archive.writestr(f"{table}.csv", "\r\n".join(lines) + "\r\n")
                 counts[table] = len(rows)
+    target = _seal_file(target)
     manifest = {
         "type": "diff",
         "file": target.name,
@@ -176,12 +188,30 @@ def _rewrite_plain_sql(sql: str, schema: str) -> str:
 
 
 def verify_full(dsn: str, manifest: dict[str, Any], directory: Path | None = None) -> dict[str, Any]:
+    """Проверка полной копии. Зашифрованный файл (.enc) расшифровывается во временный файл и удаляется."""
+    from .secret_box import decrypt_bytes
+
+    directory = Path(directory or default_directory())
+    sealed = directory / manifest["file"]
+    if not sealed.name.endswith(".enc"):
+        return _verify_plain_dump(dsn, manifest, sealed)
+    if not sealed.exists():
+        return {"ok": False, "problems": ["файл копии не найден"]}
+    if _sha256(sealed) != manifest["sha256"]:
+        return {"ok": False, "problems": ["контрольная сумма не совпадает"]}
+    plain = sealed.with_name(sealed.name[:-len(".enc")] + ".verify.tmp")
+    try:
+        plain.write_bytes(decrypt_bytes(sealed.read_bytes()))
+        return _verify_plain_dump(dsn, {**manifest, "sha256": _sha256(plain)}, plain)
+    finally:
+        plain.unlink(missing_ok=True)
+
+
+def _verify_plain_dump(dsn: str, manifest: dict[str, Any], dump_path: Path) -> dict[str, Any]:
     """Проверяет полную копию: контрольная сумма, чтение оглавления и восстановление во временную схему.
 
     Восстановление выполняется внутри транзакции, которая откатывается: в базе ничего не остаётся.
     """
-    directory = Path(directory or default_directory())
-    dump_path = directory / manifest["file"]
     problems: list[str] = []
     if not dump_path.exists():
         return {"ok": False, "problems": ["файл копии не найден"]}
@@ -257,7 +287,7 @@ def apply_retention(directory: Path, keep_full: int) -> list[str]:
     for item in history:
         if item["file"] in old_names or (item["type"] == "diff" and item["base"] in old_names):
             (directory / item["file"]).unlink(missing_ok=True)
-            (directory / (Path(item["file"]).stem + ".json")).unlink(missing_ok=True)
+            (directory / (re.sub(r"\.(dump|zip)(\.enc)?$", "", item["file"]) + ".json")).unlink(missing_ok=True)
             removed.append(item["file"])
     return removed
 

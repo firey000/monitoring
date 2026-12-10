@@ -8,6 +8,12 @@ from psycopg.types.json import Jsonb
 from .database import Database
 from .models import User
 from . import totp
+from .secret_box import decrypt_value, encrypt_value
+
+
+def _open_totp(value: str | None) -> str | None:
+    """Секрет TOTP хранится зашифрованным (SRS 5.2 REC); старые открытые значения читаются как есть."""
+    return decrypt_value(value) if value else value
 
 TOTP_REQUIRED = "totp_required"  # код ошибки: пароль верен, нужен код из приложения 2FA
 
@@ -147,7 +153,7 @@ class AuthService:
 
             totp_ok = True
             if valid_password and row["totp_enabled"]:
-                totp_ok = totp.verify(row["totp_secret"], totp_code)
+                totp_ok = totp.verify(_open_totp(row["totp_secret"]), totp_code)
             user_id = row["user_id"] if row else None
             connection.execute(
                 """
@@ -214,7 +220,7 @@ class AuthService:
             row = connection.execute(
                 "UPDATE user_account SET totp_secret = %s "
                 "WHERE user_id = %s AND NOT totp_enabled RETURNING user_id",
-                (secret, user.user_id),
+                (encrypt_value(secret), user.user_id),
             ).fetchone()
         if row is None:
             return None
@@ -231,7 +237,7 @@ class AuthService:
                 return "2FA уже включена или не создана."
             if not row["totp_secret"]:
                 return "Сначала создайте ключ 2FA."
-            if not totp.verify(row["totp_secret"], code):
+            if not totp.verify(_open_totp(row["totp_secret"]), code):
                 return "Неверный код. Проверьте время на телефоне и попробуйте снова."
             connection.execute(
                 "UPDATE user_account SET totp_enabled = TRUE WHERE user_id = %s", (user.user_id,)
@@ -253,7 +259,7 @@ class AuthService:
             ).fetchone()
             if row is None or not row["totp_enabled"]:
                 return "2FA не включена."
-            if not totp.verify(row["totp_secret"], code):
+            if not totp.verify(_open_totp(row["totp_secret"]), code):
                 return "Неверный код из приложения 2FA."
             connection.execute(
                 "UPDATE user_account SET totp_enabled = FALSE, totp_secret = NULL WHERE user_id = %s",
