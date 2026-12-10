@@ -122,7 +122,10 @@ class MainWindow(QMainWindow):
         self.client = client
         self.gw: Gateway | None = None
         self.setWindowTitle('Мониторинг цен Коми')
+        self._tray = None           # значок в трее для системных уведомлений ОС (пункт 1.11 SRS)
+        self._os_notifier = self._show_os_message   # подменяется в тестах
         self.resize(1280, 800)
+        self._restore_geometry()    # размер и положение окна (пункт 3.1 SRS)
         self.setMinimumSize(1024, 768)
 
         # Состояние сеанса (общее для страниц)
@@ -403,6 +406,7 @@ class MainWindow(QMainWindow):
 
     def toast(self, msg, kind='info'):
         self.notify(kind, msg)
+        self.os_notify(kind, msg)
         if not self._settings().value(f'notify/toast_{kind}', True, type=bool):
             return
         self.toast_lbl.setText(msg)
@@ -415,6 +419,40 @@ class MainWindow(QMainWindow):
         self.toast_lbl.show()
         self.toast_lbl.raise_()
         self.toast_timer.start(5000)
+
+    def os_notify(self, kind, msg):
+        """Системное уведомление ОС (пункт 1.11 SRS). Включается отдельно для каждого типа; по умолчанию выключено."""
+        if not self._settings().value(f'notify/os_{kind}', False, type=bool):
+            return False
+        return bool(self._os_notifier(kind, str(msg)))
+
+    def _show_os_message(self, kind, msg):
+        from PySide6.QtWidgets import QSystemTrayIcon
+        if not QSystemTrayIcon.isSystemTrayAvailable():
+            return False
+        if self._tray is None:
+            self._tray = QSystemTrayIcon(self.windowIcon(), self)
+            self._tray.show()
+        icon = (QSystemTrayIcon.MessageIcon.Warning if kind == 'err'
+                else QSystemTrayIcon.MessageIcon.Information)
+        self._tray.showMessage('Мониторинг цен Коми', msg, icon, 5000)
+        return True
+
+    def _restore_geometry(self):
+        """Восстанавливает размер и положение окна; если монитора с окном больше нет, окно переносится на основной."""
+        from PySide6.QtGui import QGuiApplication
+        from PySide6.QtCore import QPoint
+        saved = self._settings().value('window/geometry')
+        if not saved or not self.restoreGeometry(saved):
+            return
+        if QGuiApplication.screenAt(self.frameGeometry().center()) is None:
+            area = QGuiApplication.primaryScreen().availableGeometry()
+            self.resize(min(1280, area.width()), min(800, area.height()))
+            self.move(area.topLeft() + QPoint(40, 40))
+
+    def closeEvent(self, event):
+        self._settings().setValue('window/geometry', self.saveGeometry())
+        super().closeEvent(event)
 
     def _place_toast(self):
         c = self.centralWidget()
@@ -573,6 +611,8 @@ class MainWindow(QMainWindow):
 
 
 def main():
+    # Дробное масштабирование (125%, 150%) без искажения размеров (пункт 3.1 SRS)
+    QApplication.setHighDpiScaleFactorRoundingPolicy(Qt.HighDpiScaleFactorRoundingPolicy.PassThrough)
     app = QApplication(sys.argv)
     app.setStyleSheet(STYLE)
     client = ApiClient()

@@ -69,11 +69,16 @@ class NotificationsDialog(QDialog):
         tl.addWidget(QLabel('Всплывающее сообщение (toast) показывается только для отмеченных типов. '
                             'В журнале уведомления сохраняются в любом случае.'))
         self.boxes: dict[str, QCheckBox] = {}
+        self.os_boxes: dict[str, QCheckBox] = {}
         for kind, text in KIND_TEXT.items():
             box = QCheckBox(f'{text}: показывать всплывающее сообщение')
             box.setChecked(bool(settings.value(f'notify/toast_{kind}', True, type=bool)))
             self.boxes[kind] = box
             tl.addWidget(box)
+            os_box = QCheckBox(f'{text}: системное уведомление ОС (в трее)')
+            os_box.setChecked(bool(settings.value(f'notify/os_{kind}', False, type=bool)))
+            self.os_boxes[kind] = os_box
+            tl.addWidget(os_box)
         tl.addStretch()
         tabs.addTab(types, 'Настройка типов')
 
@@ -99,6 +104,7 @@ class NotificationsDialog(QDialog):
     def _save_types(self) -> None:
         for kind, box in self.boxes.items():
             self.settings.setValue(f'notify/toast_{kind}', box.isChecked())
+            self.settings.setValue(f'notify/os_{kind}', self.os_boxes[kind].isChecked())
         self.accept()
 
 
