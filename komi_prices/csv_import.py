@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import csv
+import io
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
@@ -160,10 +161,33 @@ def _mapping_problems(mapping: dict[str, str], file_columns: list[str]) -> list[
     return problems
 
 
+# Кодировки импорта CSV (SRS 4.7 REC): auto — UTF-8 с BOM или UTF-8, иначе Windows-1251.
+IMPORT_ENCODINGS = ("auto", "utf-8", "cp1251")
+
+
+def read_csv_text(path: str | Path, encoding: str = "auto") -> str:
+    """Читает файл CSV в выбранной кодировке. Для auto сначала пробует UTF-8, затем Windows-1251."""
+    if encoding not in IMPORT_ENCODINGS:
+        raise ValueError("Кодировка импорта: UTF-8, Windows-1251 или автоопределение.")
+    raw = Path(path).read_bytes()
+    if encoding == "auto":
+        for candidate in ("utf-8-sig", "cp1251"):
+            try:
+                return raw.decode(candidate)
+            except UnicodeDecodeError:
+                continue
+        raise ValueError("Не удалось определить кодировку файла. Выберите UTF-8 или Windows-1251 вручную.")
+    try:
+        return raw.decode("cp1251" if encoding == "cp1251" else "utf-8-sig")
+    except UnicodeDecodeError:
+        raise ValueError("Файл не читается в выбранной кодировке. Смените кодировку импорта.") from None
+
+
 def parse_price_csv(
     path: str | Path,
     mapping: dict[str, str] | None = None,
     delimiter: str | None = None,
+    encoding: str = "auto",
 ) -> CsvParseResult:
-    with Path(path).open("r", encoding="utf-8-sig", newline="") as stream:
-        return parse_price_csv_stream(stream, mapping=mapping, delimiter=delimiter)
+    text = read_csv_text(path, encoding)
+    return parse_price_csv_stream(io.StringIO(text, newline=""), mapping=mapping, delimiter=delimiter)

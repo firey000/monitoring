@@ -595,6 +595,7 @@ class ImportFilePayload(BaseModel):
     content_b64: str = Field(min_length=1, max_length=14_000_000)
     mapping: dict[str, str | None] | None = None
     delimiter: str | None = Field(default=None, max_length=1)
+    encoding: str = Field(default="auto", max_length=10)  # auto | utf-8 | cp1251 (SRS 4.7 REC)
 
 
 class ImportApplyPayload(ImportFilePayload):
@@ -602,10 +603,27 @@ class ImportApplyPayload(ImportFilePayload):
     strict: bool = False
 
 
+class ExportSchedulePayload(BaseModel):
+    schedule_id: int | None = None
+    name: str = Field(min_length=1, max_length=80)
+    format: str = Field(default="csv", max_length=10)
+    columns: str = Field(default="", max_length=300)
+    delimiter: str = Field(default=";", max_length=1)
+    encoding: str = Field(default="utf-8-sig", max_length=12)
+    related: bool = False
+    period_days: int = Field(default=0, ge=0, le=3650)
+    frequency: str = Field(default="daily", max_length=10)
+    weekday: int = Field(default=0, ge=0, le=6)
+    run_time: str = Field(default="06:00", max_length=5)
+    enabled: bool = True
+    keep_files: int = Field(default=30, ge=1, le=365)
+
+
 class ExportJobPayload(BaseModel):
     format: str = Field(default="csv", max_length=10)
     columns: str = Field(default="", max_length=300)
     delimiter: str = Field(default=";", max_length=1)
+    encoding: str = Field(default="utf-8-sig", max_length=12)
     related: bool = False
     search: str = Field(default="", max_length=120)
     product_id: int | None = None
@@ -654,6 +672,7 @@ def create_app(
         if application.state.database is None:
             application.state.database = Database(database_url())
         scheduler = None
+        export_sched = None
         if application.state.check_database_on_startup:
             application.state.database.check_connection()
             application.state.database.verify_schema()
@@ -669,9 +688,15 @@ def create_app(
             scheduler = backup.scheduler_from_env(application.state.database.dsn)
             if scheduler is not None:
                 scheduler.start()
+            from . import export_schedule
+
+            export_sched = export_schedule.Scheduler(application.state.database)
+            export_sched.start()
         if application.state.token_secret is None:
             application.state.token_secret = api_token_secret()
         yield
+        if export_sched is not None:
+            export_sched.stop()
         if scheduler is not None:
             scheduler.stop()
 
@@ -1042,7 +1067,8 @@ def create_app(
         mapping = _checked_mapping(payload.mapping)
         path = _decode_import_file(payload)
         try:
-            return get_repository(request).preview_price_csv(path, mapping, payload.delimiter)
+            return get_repository(request).preview_price_csv(path, mapping, payload.delimiter,
+                                                             encoding=payload.encoding)
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from None
         finally:
@@ -1062,6 +1088,7 @@ def create_app(
                 mapping=mapping,
                 delimiter=payload.delimiter,
                 strict=payload.strict,
+                encoding=payload.encoding,
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from None
@@ -1170,7 +1197,7 @@ def create_app(
         """Фоновая выгрузка наблюдений с прогрессом (1.6 SRS). Ответ 202 — задание в очереди."""
         user = current_user(request)
         from . import export_jobs
-        from .export_formats import normalize_columns
+        from .export_formats import EXPORT_ENCODINGS, normalize_columns
 
         try:
             selected = normalize_columns(payload.columns)
@@ -1183,9 +1210,11 @@ def create_app(
                 "date_from": payload.date_from,
                 "date_to": payload.date_to,
             }
+            if payload.encoding not in EXPORT_ENCODINGS:
+                raise ValueError("Кодировка выгрузки: UTF-8 с BOM или Windows-1251.")
             job_id = export_jobs.submit(
                 get_repository(request), user.user_id, payload.format, selected, filters,
-                payload.related, payload.delimiter,
+                payload.related, payload.delimiter, encoding=payload.encoding,
             )
         except ValueError as error:
             raise HTTPException(status_code=422, detail=str(error)) from None
@@ -1222,6 +1251,49 @@ def create_app(
             )
         media = "application/zip" if path.suffix == ".zip" else FORMATS[job["file_format"]]
         return FileResponse(path, media_type=media, filename=job["file_name"])
+
+    # ---- автовыгрузка по расписанию (SRS 4.7 REC) ----
+
+    @app.get(f"{API_PREFIX}/exports/schedules")
+    def list_export_schedules(request: Request) -> list[dict[str, Any]]:
+        from . import export_schedule
+
+        user = current_user(request)
+        return _jsonable(export_schedule.list_schedules(get_repository(request).database, user.user_id))
+
+    @app.post(f"{API_PREFIX}/exports/schedules")
+    def save_export_schedule(request: Request, payload: ExportSchedulePayload) -> dict[str, Any]:
+        from . import export_schedule
+
+        user = current_user(request)
+        try:
+            schedule_id = export_schedule.save_schedule(
+                get_repository(request).database, user.user_id, payload.model_dump(), payload.schedule_id)
+        except ValueError as error:
+            raise HTTPException(status_code=422, detail=str(error)) from None
+        return {"schedule_id": schedule_id}
+
+    @app.delete(f"{API_PREFIX}/exports/schedules/{{schedule_id}}")
+    def delete_export_schedule(request: Request, schedule_id: int) -> dict[str, Any]:
+        from . import export_schedule
+
+        user = current_user(request)
+        try:
+            export_schedule.delete_schedule(get_repository(request).database, user.user_id, schedule_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from None
+        return {"deleted": True}
+
+    @app.post(f"{API_PREFIX}/exports/schedules/{{schedule_id}}/run", status_code=202)
+    def run_export_schedule(request: Request, schedule_id: int) -> dict[str, Any]:
+        from . import export_schedule
+
+        user = current_user(request)
+        try:
+            export_schedule.run_now(get_repository(request).database, user.user_id, schedule_id)
+        except ValueError as error:
+            raise HTTPException(status_code=404, detail=str(error)) from None
+        return {"status": "started"}
 
     @app.get(f"{API_PREFIX}/exports/{{dataset}}.csv")
     def export_dataset(request: Request, dataset: str) -> Response:

@@ -158,7 +158,8 @@ class ApiClient:
     # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) --------------------------------------------
 
     @staticmethod
-    def _wizard_payload(file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None) -> dict[str, Any]:
+    def _wizard_payload(file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None,
+                        encoding: str = "auto") -> dict[str, Any]:
         path = Path(file_path)
         if path.suffix.casefold() != ".csv":
             raise ApiClientError("Для импорта выберите файл CSV.")
@@ -170,14 +171,16 @@ class ApiClient:
             "content_b64": base64.b64encode(raw).decode("ascii"),
             "mapping": mapping,
             "delimiter": delimiter,
+            "encoding": encoding,
         }
 
-    def import_preview(self, file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None) -> dict[str, Any]:
-        return self.post_json("imports/preview", self._wizard_payload(file_path, mapping, delimiter))
+    def import_preview(self, file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None,
+                       encoding: str = "auto") -> dict[str, Any]:
+        return self.post_json("imports/preview", self._wizard_payload(file_path, mapping, delimiter, encoding))
 
     def import_apply(self, file_path: str | Path, mapping: dict[str, str | None], delimiter: str | None,
-                     source_id: int, strict: bool) -> dict[str, Any]:
-        payload = self._wizard_payload(file_path, mapping, delimiter)
+                     source_id: int, strict: bool, encoding: str = "auto") -> dict[str, Any]:
+        payload = self._wizard_payload(file_path, mapping, delimiter, encoding)
         payload.update({"source_id": source_id, "strict": strict})
         return self.post_json("imports/apply", payload)
 
@@ -295,6 +298,20 @@ class ApiClient:
 
     def create_export_job(self, payload: dict[str, Any]) -> dict[str, Any]:
         return self.post_json("exports/jobs", payload)
+
+    # ---- автовыгрузка по расписанию (SRS 4.7 REC) ----
+
+    def list_export_schedules(self) -> list[dict[str, Any]]:
+        return self.request("exports/schedules")
+
+    def save_export_schedule(self, values: dict[str, Any]) -> dict[str, Any]:
+        return self.request("exports/schedules", "POST", values)
+
+    def delete_export_schedule(self, schedule_id: int) -> dict[str, Any]:
+        return self.request(f"exports/schedules/{int(schedule_id)}", "DELETE")
+
+    def run_export_schedule(self, schedule_id: int) -> dict[str, Any]:
+        return self.request(f"exports/schedules/{int(schedule_id)}/run", "POST", {})
 
     def export_job_status(self, job_id: int) -> dict[str, Any]:
         return self.request(f"exports/jobs/{int(job_id)}")

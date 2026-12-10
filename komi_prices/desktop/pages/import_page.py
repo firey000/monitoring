@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, Q
                                QLabel, QPushButton, QVBoxLayout, QWidget)
 
 from ...api_client import ApiClientError
+from ...csv_import import read_csv_text
 from ..background import run_with_progress
 from ..dialogs import ConfirmDialog
 from .base import BasePage, badge, fill_table
@@ -95,6 +96,12 @@ class ImportPage(BasePage):
         row2.setContentsMargins(0, 0, 0, 0)
         self.delimiterLabel = QLabel('')
         row2.addWidget(self.delimiterLabel)
+        self.encodingCombo = QComboBox()
+        for label, code in (('Кодировка: авто', 'auto'), ('UTF-8', 'utf-8'), ('Windows-1251', 'cp1251')):
+            self.encodingCombo.addItem(label, code)
+        self.encodingCombo.setToolTip('Авто: сначала UTF-8, если не читается — Windows-1251')
+        self.encodingCombo.currentIndexChanged.connect(lambda _i: self._reinspect())
+        row2.addWidget(self.encodingCombo)
         self.strictBox = QCheckBox('Строгий режим: при любой ошибке откатить весь пакет')
         row2.addWidget(self.strictBox)
         row2.addStretch(1)
@@ -121,6 +128,25 @@ class ImportPage(BasePage):
             file.write(self.template_text())
         self.win.toast('Шаблон сохранён. Заполните строки и загрузите файл.', 'ok')
 
+    def _encoding(self) -> str:
+        combo = getattr(self, 'encodingCombo', None)
+        return combo.currentData() if combo is not None and combo.currentData() else 'auto'
+
+    def _reinspect(self):
+        """Смена кодировки: перечитывает файл, разделитель определяется заново (SRS 4.7 REC)."""
+        if not self.win.import_file or self.info is None:
+            return
+        try:
+            self.info = self._inspect(Path(self.win.import_file), None, self._encoding())
+        except (OSError, UnicodeDecodeError, csv.Error, ValueError) as error:
+            self.win.toast(f'Не удалось прочитать файл в этой кодировке: {error}', 'err')
+            return
+        self.combos = {}
+        self._combos_for = None
+        self._fill_mapping()
+        self.delimiterLabel.setText(f"Разделитель: «{self.info['delimiter']}»")
+        self.refresh()
+
     # ---- шаг 1: выбор файла ------------------------------------------------------------------
 
     def pick_file(self):
@@ -134,8 +160,8 @@ class ImportPage(BasePage):
             self.win.toast('Размер CSV-файла не должен превышать 10 МБ.', 'err')
             return
         try:
-            self.info = self._inspect(Path(path))
-        except (OSError, UnicodeDecodeError, csv.Error) as error:
+            self.info = self._inspect(Path(path), None, self._encoding())
+        except (OSError, UnicodeDecodeError, csv.Error, ValueError) as error:
             self.info = None
             self.win.import_file = None
             self.win.toast(f'Не удалось прочитать файл: {error}', 'err')
@@ -149,8 +175,9 @@ class ImportPage(BasePage):
         self.refresh()
 
     @staticmethod
-    def _inspect(path: Path, delimiter: str | None = None) -> dict:
-        text = path.read_text(encoding='utf-8-sig')
+    def _inspect(path: Path, delimiter: str | None = None, encoding: str = 'auto') -> dict:
+        # Кодировка выбирается пользователем (SRS 4.7 REC); auto — UTF-8, иначе Windows-1251
+        text = read_csv_text(path, encoding)
         first = text.split('\n', 1)[0]
         if delimiter is None:
             delimiter = ';' if first.count(';') >= first.count(',') else ','
@@ -247,7 +274,7 @@ class ImportPage(BasePage):
         delimiter = item['delimiter']
         if delimiter != self.info['delimiter']:
             try:
-                self.info = self._inspect(Path(self.win.import_file), delimiter)
+                self.info = self._inspect(Path(self.win.import_file), delimiter, self._encoding())
             except (OSError, UnicodeDecodeError, csv.Error) as error:
                 self.win.toast(f'Не удалось перечитать файл: {error}', 'err')
                 return
@@ -307,6 +334,7 @@ class ImportPage(BasePage):
             return
         mapping = self.current_mapping()
         delimiter = self.info['delimiter']
+        encoding = self._encoding()
         gw, path = self.win.gw, self.win.import_file
 
         def done(preview):
@@ -314,6 +342,7 @@ class ImportPage(BasePage):
             self.preview_state = {
                 'mapping': {k: v for k, v in mapping.items() if v},
                 'delimiter': delimiter,
+                'encoding': encoding,
                 'strict': self.strictBox.isChecked(),
             }
             p = self.preview
@@ -328,7 +357,7 @@ class ImportPage(BasePage):
             self.refresh()
 
         run_with_progress(self.win, 'Проверка файла на сервере…',
-                          lambda: gw.import_preview(path, mapping, delimiter), done, failed)
+                          lambda: gw.import_preview(path, mapping, delimiter, encoding), done, failed)
 
     def _fill_preview(self):
         p = self.preview
@@ -370,7 +399,7 @@ class ImportPage(BasePage):
             run_with_progress(
                 self.win, 'Импорт выполняется на сервере. Не закрывайте программу…',
                 lambda: gw.import_apply(path, state['mapping'], state['delimiter'], source_id,
-                                        state['strict']),
+                                        state['strict'], state.get('encoding', 'auto')),
                 self._after_import, self.win.report_error)
         return self.open_dialog(dlg, do)
 

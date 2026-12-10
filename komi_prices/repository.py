@@ -10,7 +10,7 @@ from typing import Any
 import psycopg
 from psycopg.types.json import Jsonb
 
-from .csv_import import CsvParseResult, PriceCsvRow, parse_price_csv
+from .csv_import import CsvParseResult, PriceCsvRow, parse_price_csv, read_csv_text
 from .database import SERIALIZATION_RETRIES, Database
 from .models import PERMISSION_KEYS, PROTECTED_ADMIN_PERMISSIONS, ROLE_NAMES
 
@@ -1599,13 +1599,14 @@ class Repository:
         mapping: dict[str, str] | None,
         delimiter: str | None,
         limit: int = 20,
+        encoding: str = "auto",
     ) -> dict[str, Any]:
         """Предпросмотр импорта без записи: колонки, первые строки, ошибки. Пункт 1.5 и 3.8 SRS."""
-        with Path(file_path).open("r", encoding="utf-8-sig", newline="") as stream:
-            header_line = stream.readline().rstrip("\r\n")
+        lines = read_csv_text(file_path, encoding).splitlines()
+        header_line = lines[0] if lines else ""
         separator = delimiter or (";" if header_line.count(";") >= header_line.count(",") else ",")
         columns = [name.strip() for name in header_line.split(separator)]
-        parsed = parse_price_csv(file_path, mapping=mapping, delimiter=separator)
+        parsed = parse_price_csv(file_path, mapping=mapping, delimiter=separator, encoding=encoding)
         with self.database.transaction() as connection:
             valid, errors = self._validate_price_rows(connection, parsed)
         return {
@@ -1637,6 +1638,7 @@ class Repository:
         mapping: dict[str, str] | None = None,
         delimiter: str | None = None,
         strict: bool = False,
+        encoding: str = "auto",
     ) -> tuple[int, int, int, tuple[str, ...]]:
         """Импорт наблюдений в транзакции SERIALIZABLE (пункт 2.5 SRS).
 
@@ -1649,7 +1651,8 @@ class Repository:
         last_error: Exception | None = None
         for _attempt in range(SERIALIZATION_RETRIES):
             try:
-                return self._import_prices_once(user_id, import_source_id, file_path, mapping, delimiter, strict)
+                return self._import_prices_once(user_id, import_source_id, file_path, mapping, delimiter, strict,
+                                                encoding)
             except psycopg.errors.SerializationFailure as error:
                 last_error = error
         raise RuntimeError(
@@ -1664,8 +1667,9 @@ class Repository:
         mapping: dict[str, str] | None = None,
         delimiter: str | None = None,
         strict: bool = False,
+        encoding: str = "auto",
     ) -> tuple[int, int, int, tuple[str, ...]]:
-        parsed: CsvParseResult = parse_price_csv(file_path, mapping=mapping, delimiter=delimiter)
+        parsed: CsvParseResult = parse_price_csv(file_path, mapping=mapping, delimiter=delimiter, encoding=encoding)
         if parsed.total_rows == 0 and parsed.errors:
             # Ошибка структуры (нет колонок, неверный разделитель, сопоставление): ничего не начинаем.
             raise ValueError(" ".join(parsed.errors))

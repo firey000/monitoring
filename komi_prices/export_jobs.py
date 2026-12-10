@@ -37,7 +37,7 @@ def _cleanup(directory: Path) -> None:
 
 
 def submit(repository, user_id: int, file_format: str, columns: tuple[str, ...], filters: dict[str, Any],
-           related: bool, delimiter: str, export_dir: Path | None = None) -> int:
+           related: bool, delimiter: str, export_dir: Path | None = None, encoding: str = "utf-8-sig") -> int:
     """Ставит выгрузку в очередь и возвращает номер задания."""
     if file_format not in FORMATS:
         raise ValueError("Формат выгрузки не найден.")
@@ -47,10 +47,11 @@ def submit(repository, user_id: int, file_format: str, columns: tuple[str, ...],
         "filters": {k: (v.isoformat() if hasattr(v, "isoformat") else v) for k, v in filters.items()},
         "related": related,
         "delimiter": delimiter,
+        "encoding": encoding,
     })
     thread = threading.Thread(
         target=_run,
-        args=(repository, job_id, file_format, columns, filters, related, delimiter, directory),
+        args=(repository, job_id, file_format, columns, filters, related, delimiter, directory, encoding, True),
         name=f"export-job-{job_id}",
         daemon=True,
     )
@@ -59,7 +60,8 @@ def submit(repository, user_id: int, file_format: str, columns: tuple[str, ...],
 
 
 def _run(repository, job_id: int, file_format: str, columns: tuple[str, ...], filters: dict[str, Any],
-         related: bool, delimiter: str, directory: Path) -> None:
+         related: bool, delimiter: str, directory: Path, encoding: str = "utf-8-sig",
+         cleanup: bool = True) -> None:
     try:
         repository.update_export_job(job_id, status="running", progress=1)
 
@@ -75,12 +77,13 @@ def _run(repository, job_id: int, file_format: str, columns: tuple[str, ...], fi
         repository.update_export_job(job_id, progress=85)
 
         directory.mkdir(parents=True, exist_ok=True)
-        _cleanup(directory)
+        if cleanup:
+            _cleanup(directory)
         extension = "zip" if file_format == "csv" and related else EXTENSION[file_format]
         target = directory / f"job_{job_id}.{extension}"
         subtitle = f"Сформировано: {datetime.now():%d.%m.%Y %H:%M}"
         count = write_export(target, file_format, columns, rows, delimiter=delimiter,
-                             related=related_tables, subtitle=subtitle)
+                             related=related_tables, subtitle=subtitle, encoding=encoding)
         repository.update_export_job(
             job_id,
             status="done",

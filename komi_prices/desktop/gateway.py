@@ -535,11 +535,11 @@ class Gateway:
 
     # ---- мастер импорта (пункты 1.5, 3.8, 4.7 SRS) ----------------------------------------
 
-    def import_preview(self, path, mapping, delimiter):
-        return self.client.import_preview(path, mapping, delimiter)
+    def import_preview(self, path, mapping, delimiter, encoding="auto"):
+        return self.client.import_preview(path, mapping, delimiter, encoding)
 
-    def import_apply(self, path, mapping, delimiter, source_id, strict):
-        return self.client.import_apply(path, mapping, delimiter, source_id, strict)
+    def import_apply(self, path, mapping, delimiter, source_id, strict, encoding="auto"):
+        return self.client.import_apply(path, mapping, delimiter, source_id, strict, encoding)
 
     def import_mappings(self):
         return self.client.list_import_mappings()
@@ -627,10 +627,24 @@ class Gateway:
     def export_preview(self, filters: dict, columns: str, limit: int = 20):
         return self.client.export_preview(filters, columns, limit)
 
-    def start_export_job(self, file_format: str, columns: str, filters: dict, related: bool, delimiter: str):
-        payload = {"format": file_format, "columns": columns, "delimiter": delimiter, "related": related}
+    def start_export_job(self, file_format: str, columns: str, filters: dict, related: bool, delimiter: str,
+                         encoding: str = "utf-8-sig"):
+        payload = {"format": file_format, "columns": columns, "delimiter": delimiter, "related": related,
+                   "encoding": encoding}
         payload.update({key: value for key, value in filters.items() if value not in (None, "")})
         return self.client.create_export_job(payload)
+
+    def export_schedules(self):
+        return self.client.list_export_schedules()
+
+    def save_export_schedule(self, values: dict):
+        return self.client.save_export_schedule(values)
+
+    def delete_export_schedule(self, schedule_id: int):
+        return self.client.delete_export_schedule(schedule_id)
+
+    def run_export_schedule(self, schedule_id: int):
+        return self.client.run_export_schedule(schedule_id)
 
     def export_job_status(self, job_id: int):
         return self.client.export_job_status(job_id)

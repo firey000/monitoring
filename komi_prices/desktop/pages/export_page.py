@@ -12,7 +12,7 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt, QTimer
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QFileDialog, QHBoxLayout, QLabel, QListWidget,
-                               QListWidgetItem, QProgressBar, QTableWidget)
+                               QListWidgetItem, QProgressBar, QPushButton, QTableWidget)
 
 from ...api_client import ApiClientError
 from ...export_formats import PRICE_COLUMNS, RELATED_TABLES
@@ -117,6 +117,19 @@ class ExportPage(BasePage):
         self.separatorCombo.addItems([';', ','])
         row.addWidget(QLabel('Разделитель (CSV):'))
         row.addWidget(self.separatorCombo)
+        # Кодировка CSV (SRS 4.7 REC): UTF-8 с BOM открывается в Excel; Windows-1251 — для старых систем
+        self.encodingCombo = QComboBox()
+        self.encodingCombo.addItem('UTF-8 с BOM (Excel)', 'utf-8-sig')
+        self.encodingCombo.addItem('Windows-1251', 'cp1251')
+        self.encodingCombo.setToolTip('Windows-1251: символы коми, которых нет в этой кодировке, заменяются на «?»')
+        row.addSpacing(12)
+        row.addWidget(QLabel('Кодировка (CSV):'))
+        row.addWidget(self.encodingCombo)
+        row.addSpacing(12)
+        schedule_btn = QPushButton('Автовыгрузка по расписанию…')
+        schedule_btn.setObjectName('scheduleButton')
+        schedule_btn.clicked.connect(lambda *_: self.open_schedules())
+        row.addWidget(schedule_btn)
         row.addStretch(1)
         layout.addLayout(row)
 
@@ -157,9 +170,14 @@ class ExportPage(BasePage):
     def _format(self):
         return FORMATS[self.formatCombo.currentText()]
 
+    def open_schedules(self):
+        from ..schedule_dialog import ExportScheduleDialog
+        ExportScheduleDialog(self.win).exec()
+
     def _sync_controls(self):
         fmt = self._format()[0]
         self.separatorCombo.setEnabled(fmt == 'csv')
+        self.encodingCombo.setEnabled(fmt == 'csv')
         self.separatorCombo.setToolTip('Для CSV с связанными сущностями разделитель применяется ко всем файлам архива.'
                                        if fmt == 'csv' else 'Разделитель нужен только для CSV.')
 
@@ -256,7 +274,7 @@ class ExportPage(BasePage):
         try:
             response = self.win.gw.start_export_job(
                 fmt, ','.join(self._selected_columns()), self._filters(),
-                self.relatedCheck.isChecked(), delimiter,
+                self.relatedCheck.isChecked(), delimiter, self.encodingCombo.currentData() or 'utf-8-sig',
             )
         except ApiClientError as error:
             self.win.report_error(error)

@@ -48,6 +48,8 @@ FORMATS: dict[str, str] = {
 # Имя файла для скачивания: с связанными сущностями CSV упаковывается в ZIP.
 EXTENSION = {"csv": "csv", "json": "json", "xlsx": "xlsx", "pdf": "pdf"}
 DELIMITERS = (";", ",")
+# Кодировки CSV-выгрузки (SRS 4.7 REC): UTF-8 с BOM открывается в Excel, Windows-1251 — для старых систем.
+EXPORT_ENCODINGS = ("utf-8-sig", "cp1251")
 PDF_MAX_ROWS = 5000
 FONT_REGULAR = "KomiDejaVu"
 FONT_BOLD = "KomiDejaVuBold"
@@ -89,13 +91,15 @@ def _text(value: Any) -> str:
     return str(value)
 
 
-def _csv_bytes(columns: tuple[str, ...], rows: list[dict[str, Any]], delimiter: str) -> bytes:
+def _csv_bytes(columns: tuple[str, ...], rows: list[dict[str, Any]], delimiter: str,
+               encoding: str = "utf-8-sig") -> bytes:
     buffer = io.StringIO()
     writer = csv.DictWriter(buffer, fieldnames=list(columns), delimiter=delimiter, lineterminator="\r\n")
     writer.writeheader()
     for row in rows:
         writer.writerow({key: _text(row.get(key)) for key in columns})
-    return buffer.getvalue().encode("utf-8-sig")
+    # Символы, которых нет в выбранной кодировке (например, коми-буквы в cp1251), заменяются на «?»
+    return buffer.getvalue().encode(encoding, errors="replace")
 
 
 def _register_fonts() -> None:
@@ -186,6 +190,7 @@ def write_export(
     related: dict[str, list[dict[str, Any]]] | None = None,
     title: str = "Наблюдения цен",
     subtitle: str = "",
+    encoding: str = "utf-8-sig",
 ) -> int:
     """Пишет файл выгрузки. Возвращает число строк наблюдений.
 
@@ -198,14 +203,16 @@ def write_export(
     if fmt == "csv":
         if delimiter not in DELIMITERS:
             raise ValueError("Разделитель должен быть «;» или «,».")
+        if encoding not in EXPORT_ENCODINGS:
+            raise ValueError("Кодировка выгрузки: UTF-8 с BOM или Windows-1251.")
         if related:
             with zipfile.ZipFile(target, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-                archive.writestr("price_observations.csv", _csv_bytes(columns, rows, delimiter))
+                archive.writestr("price_observations.csv", _csv_bytes(columns, rows, delimiter, encoding))
                 for key, (_caption, related_columns) in RELATED_TABLES.items():
                     if key in related:
-                        archive.writestr(f"{key}.csv", _csv_bytes(related_columns, related[key], delimiter))
+                        archive.writestr(f"{key}.csv", _csv_bytes(related_columns, related[key], delimiter, encoding))
         else:
-            target.write_bytes(_csv_bytes(columns, rows, delimiter))
+            target.write_bytes(_csv_bytes(columns, rows, delimiter, encoding))
     elif fmt == "json":
         if related:
             data: dict[str, Any] = {"price_observations": [{k: _plain(r.get(k)) for k in columns} for r in rows]}
