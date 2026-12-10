@@ -141,9 +141,12 @@ class OfflineDialog(QDialog):
         self.remove_btn = QPushButton('Убрать из списка')
         self.remove_btn.clicked.connect(lambda *_: self._remove())
         for button in (self.sync_btn, self.mine_btn, self.server_btn, self.retry_btn, self.remove_btn):
+            # Кнопки не сжимаются меньше своего текста (на других шрифтах и масштабе текст не обрезается)
+            button.setMinimumWidth(button.sizeHint().width())
             bar.addWidget(button)
         bar.addStretch()
         root.addLayout(bar)
+        self.setMinimumWidth(max(self.minimumWidth(), 760))
         close = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
         close.rejected.connect(self.reject)
         root.addWidget(close)
