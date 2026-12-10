@@ -130,6 +130,7 @@ class MainWindow(QMainWindow):
         self.role = None
         self.screen = None          # ключ текущей страницы
         self.history = []
+        self.forward_stack = []     # страницы для кнопки «Вперёд» (пункт 3.2 SRS)
         self.sel_store = None       # выбранный магазин (таблица и карта)
         self.cmp = None             # результат сравнения цен
         self.cmp_params = None      # параметры сравнения, восстановленные из отчёта
@@ -157,6 +158,14 @@ class MainWindow(QMainWindow):
         tl.setContentsMargins(14, 6, 14, 6)
         title = QLabel('Мониторинг цен Коми')
         title.setObjectName('title')
+        self.back_btn = QPushButton('◀ Назад')
+        self.back_btn.setToolTip('Вернуться к предыдущей странице')
+        self.back_btn.clicked.connect(lambda *_: self.back())
+        self.fwd_btn = QPushButton('Вперёд ▶')
+        self.fwd_btn.setToolTip('Перейти вперёд по истории')
+        self.fwd_btn.clicked.connect(lambda *_: self.forward())
+        tl.addWidget(self.back_btn)
+        tl.addWidget(self.fwd_btn)
         self.top_user = QLabel()
         self.sync_btn = QPushButton('Связь: онлайн')
         self.sync_btn.setToolTip('Офлайн-режим: очередь изменений и синхронизация')
@@ -226,6 +235,7 @@ class MainWindow(QMainWindow):
         self.user = gw.login
         self.role = gw.role
         self.history = []
+        self.forward_stack = []
         self._build_session_pages()
         self.topbar.show()
         self.sidebar.show()
@@ -253,6 +263,7 @@ class MainWindow(QMainWindow):
         self.role = None
         self.screen = None
         self.history = []
+        self.forward_stack = []
         self.active_dialog = None
         self.sel_store = None
         self.cmp = None
@@ -313,6 +324,7 @@ class MainWindow(QMainWindow):
             key = 'forbidden'       # раздел недоступен роли или не существует
         if not replace and self.screen and self.screen != key:
             self.history.append(self.screen)
+            self.forward_stack.clear()
         self.show_page(key)
 
     def show_store_on_map(self, sid):
@@ -325,7 +337,16 @@ class MainWindow(QMainWindow):
         if not self.history:
             self.go('dashboard', replace=True)
             return
+        if self.screen:
+            self.forward_stack.append(self.screen)
         self.show_page(self.history.pop())
+
+    def forward(self):
+        if not self.forward_stack:
+            return
+        if self.screen:
+            self.history.append(self.screen)
+        self.show_page(self.forward_stack.pop())
 
     def show_page(self, key):
         self.screen = key
@@ -333,6 +354,12 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         page.refresh()
         self.refresh_sidebar()
+        self._update_nav()
+
+    def _update_nav(self):
+        if hasattr(self, 'back_btn'):
+            self.back_btn.setEnabled(bool(self.history) and self.user is not None)
+            self.fwd_btn.setEnabled(bool(self.forward_stack) and self.user is not None)
 
     def on_sidebar_click(self, item):
         key = item.data(Qt.ItemDataRole.UserRole)
